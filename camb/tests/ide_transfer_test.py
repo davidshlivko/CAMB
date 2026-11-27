@@ -167,6 +167,31 @@ class IDETransferTest(unittest.TestCase):
         )
         self.assertTrue(updated.WantTransfer)
 
+    def test_transfer_only_run_without_cmb_spectra(self):
+        # Cobaya requests this path for matter-derived parameters when no Cl is needed.
+        pars = camb.set_params(
+            dark_energy_model="IDEExponential",
+            V0_over_rho100=0.3252134257626763,
+            omc_early=0.12365455447117706,
+            beta=0.15975629611380482,
+            lam=-0.025590228169061403,
+            ombh2=0.022154835301857287,
+            mnu=MNU,
+            nnu=3.044,
+            tau=0.054,
+            As=AS,
+            ns=NS,
+            redshifts=[0.0],
+            DoLateRadTruncation=False,
+        )
+        with_cls = camb.get_results(pars)
+        pars.WantCls = False
+        pars.Want_CMB = False
+        transfers_only = camb.get_transfer_functions(pars)
+        transfers_only.power_spectra_from_transfer()
+        self.assertTrue(transfers_only.Params.WantTransfer)
+        np.testing.assert_allclose(transfers_only.get_sigma8(), with_cls.get_sigma8(), rtol=1e-3)
+
     @unittest.skipUnless(importlib.util.find_spec("cobaya"), "Cobaya not installed")
     def test_cobaya_can_derive_sigma8_from_ide_cmb_run(self):
         from cobaya.model import get_model

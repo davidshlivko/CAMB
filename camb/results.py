@@ -391,8 +391,10 @@ class CAMBdata(F2003Class):
     def _validate_ide_cmb_params(params):
         from .recombination import Recfast
 
-        if not params.WantCls or not params.WantScalars or not params.Want_CMB:
-            raise CAMBError("IDEExponential requires scalar CMB spectra")
+        if not params.WantScalars or not (params.WantTransfer or (params.WantCls and params.Want_CMB)):
+            raise CAMBError("IDEExponential requires scalar CMB spectra or linear matter transfers")
+        if params.WantCls and not params.Want_CMB:
+            raise CAMBError("IDEExponential CMB spectra require Want_CMB=True")
         if params.WantTensors or params.WantVectors or params.InitPower.has_tensors():
             raise CAMBError("IDEExponential tensor and vector modes are not implemented")
         if params.scalar_initial_condition != "initial_adiabatic":
