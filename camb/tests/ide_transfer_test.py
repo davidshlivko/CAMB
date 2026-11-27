@@ -166,6 +166,7 @@ class IDETransferTest(unittest.TestCase):
             tau=0.0544,
         )
         self.assertTrue(updated.WantTransfer)
+        self.assertTrue(updated.WantCls)
 
     def test_transfer_only_run_without_cmb_spectra(self):
         # Cobaya requests this path for matter-derived parameters when no Cl is needed.
@@ -187,7 +188,22 @@ class IDETransferTest(unittest.TestCase):
         with_cls = camb.get_results(pars)
         pars.WantCls = False
         pars.Want_CMB = False
-        transfers_only = camb.get_transfer_functions(pars)
+        # Cobaya copies its base parameters and calls set_params again for each point.
+        updated = camb.set_params(
+            pars.copy(),
+            V0_over_rho100=0.3252134257626763,
+            omc_early=0.12365455447117706,
+            beta=0.15975629611380482,
+            lam=-0.025590228169061403,
+            ombh2=0.022154835301857287,
+            mnu=MNU,
+            nnu=3.044,
+            tau=0.054,
+        )
+        self.assertFalse(updated.WantCls)
+        self.assertFalse(updated.Want_CMB)
+        self.assertTrue(updated.WantTransfer)
+        transfers_only = camb.get_transfer_functions(updated)
         transfers_only.power_spectra_from_transfer()
         self.assertTrue(transfers_only.Params.WantTransfer)
         np.testing.assert_allclose(transfers_only.get_sigma8(), with_cls.get_sigma8(), rtol=1e-3)

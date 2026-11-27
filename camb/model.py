@@ -875,8 +875,10 @@ class CAMBparams(F2003Class):
         ``mnu`` and neutrino options have the same meaning as in :meth:`set_cosmology`.
         """
         # Cobaya reuses a base CAMBparams object when varying physical IDE inputs.
-        # Keep its requested linear matter-transfer calculation across the reset.
-        keep_transfer = isinstance(self.DarkEnergy, IDEExponential) and self.WantTransfer
+        # Keep Cobaya's requested outputs when it updates a base IDE model.
+        was_ide = isinstance(self.DarkEnergy, IDEExponential)
+        keep_cls = self.WantCls if was_ide else True
+        keep_transfer = self.WantTransfer if was_ide else False
         self._set_physical_cosmology(
             ombh2=ombh2,
             omch2=np.nan,
@@ -903,7 +905,7 @@ class CAMBparams(F2003Class):
             integrate_tol=integrate_tol,
             history_points=history_points,
         )
-        self.WantCls = True
+        self.WantCls = keep_cls
         self.WantTransfer = keep_transfer
         self.DoLateRadTruncation = False
         self.NonLinear = NonLinear_none
