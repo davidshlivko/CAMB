@@ -30,7 +30,7 @@
     use results
     use MassiveNu
     use DarkEnergyInterface
-    use DarkEnergyIDEFluidPPF, only: TIDEFluidPPF
+    use DarkEnergyIDEQ, only: TIDEQ
     use RungeKuttaDP45Module, only: RungeKuttaDP45Settings
     use Transfer
     implicit none
@@ -70,7 +70,8 @@
         real(dl) k_buf, k2_buf ! set in initial
         logical :: is_cosmological_constant
         logical :: is_ide = .false. ! Exponential model with moving CDM and a scalar field
-        type(TIDEFluidPPF), pointer :: ide_fluid => null()
+        type(TIDEQ), pointer :: ideq => null() ! finite coupling only
+        logical :: evolve_ideq_fluid = .false.
         real(dl) :: diagnostic_z = 0._dl
         real(dl) :: diagnostic_dgq = 0._dl
         real(dl) :: diagnostic_dgrho = 0._dl
@@ -936,10 +937,14 @@
     EV%high_ktau_neutrino_approx = .false.
     if (CP%WantScalars) then
         EV%is_ide = CP%DarkEnergy%InitialScaleFactor() > 0._dl
-        nullify(EV%ide_fluid)
+        nullify(EV%ideq)
+        EV%evolve_ideq_fluid = .false.
         select type (de => CP%DarkEnergy)
-        type is (TIDEFluidPPF)
-            if (de%HasCoupledCDM()) EV%ide_fluid => de
+        type is (TIDEQ)
+            if (de%HasCoupledCDM()) then
+                EV%ideq => de
+                EV%evolve_ideq_fluid = de%UsesFluidPerturbations()
+            end if
         end select
         EV%TightCoupling = .true.
         EV%no_phot_multpoles = .false.
@@ -1038,7 +1043,7 @@
         EV%poltruncfac = real(EV%lmaxgpol, dl)/max(1, (EV%lmaxgpol - 2))
         EV%MaxlNeeded = max(EV%lmaxg, EV%lmaxnr, EV%lmaxgpol, EV%lmaxnu)
         if (EV%MaxlNeeded > max_l_evolve) then
-            if (EV%is_ide .or. associated(EV%ide_fluid)) then
+            if (EV%is_ide .or. associated(EV%ideq)) then
                 call GlobalError('IDE scalar hierarchy exceeds max_l_evolve; reduce lAccuracyBoost', &
                     error_unsupported_params)
                 EV%nvar = 0
@@ -2004,7 +2009,7 @@
     grhonu = rhomass + State%grhornomass
 
     grhoc_early = State%grhoc
-    if (EV%is_ide .or. associated(EV%ide_fluid)) then
+    if (EV%is_ide .or. associated(EV%ideq)) then
         a_init = CP%DarkEnergy%InitialScaleFactor()
         grhoc_early = CP%DarkEnergy%EarlyCDMGrhoa3(State%grhoc)
         if (CP%Scalar_initial_condition /= initial_adiabatic) then
@@ -2017,7 +2022,7 @@
     Rv = grhonu/(grhonu + State%grhog)
 
     Rg = 1 - Rv
-    if (EV%is_ide .or. associated(EV%ide_fluid)) then
+    if (EV%is_ide .or. associated(EV%ideq)) then
         Rc = grhoc_early/(grhoc_early + State%grhob)
     else
         Rc = CP%omch2/(CP%omch2 + CP%ombh2)
@@ -2127,8 +2132,12 @@
     ! DarkEnergy: This initializes also i_vq, when num_perturb_equations is set
     !             to 2.
     if (CP%DarkEnergy%num_perturb_equations > 0) then
-        call CP%DarkEnergy%PerturbationInitial(initvec(i_clxde:i_clxde + CP%DarkEnergy%num_perturb_equations - 1), &
-            a, tau, k)
+        if (EV%evolve_ideq_fluid) then
+            call EV%ideq%FluidInitial(initvec(i_clxde:i_clxde + 1), tau, k, initvec(i_clxc))
+        else
+            call CP%DarkEnergy%PerturbationInitial(initvec(i_clxde:i_clxde + CP%DarkEnergy%num_perturb_equations - 1), &
+                a, tau, k)
+        end if
         y(EV%w_ix:EV%w_ix + CP%DarkEnergy%num_perturb_equations - 1) = &
             initvec(i_clxde:i_clxde + CP%DarkEnergy%num_perturb_equations - 1)
     end if
@@ -2399,7 +2408,7 @@
 
     grhob_t = State%grhob/a
     grhoc_t = State%grhoc/a
-    if (EV%is_ide .or. associated(EV%ide_fluid)) grhoc_t = State%CP%DarkEnergy%CDMGrhoa4(a, State%grhoc)/a2
+    if (EV%is_ide .or. associated(EV%ideq)) grhoc_t = State%CP%DarkEnergy%CDMGrhoa4(a, State%grhoc)/a2
     grhor_t = State%grhornomass/a2
     grhog_t = State%grhog/a2
 
@@ -2421,7 +2430,7 @@
     grhonu_t = 0
 
     if (State%CP%Num_Nu_massive > 0) then
-        if (associated(EV%ide_fluid)) then
+        if (associated(EV%ideq) .and. .not. EV%evolve_ideq_fluid) then
             call MassiveNuVars(EV, ay, a, grhonu_t, gpres_nu, dgrho_matter, dgq, wnu_arr, nu_stresses)
         else
             call MassiveNuVars(EV, ay, a, grhonu_t, gpres_nu, dgrho_matter, dgq, wnu_arr)
@@ -2505,14 +2514,16 @@
     end if
 
     if (.not. EV%is_cosmological_constant) then
-        if (associated(EV%ide_fluid)) then
+        if (EV%evolve_ideq_fluid) then
+            call EV%ideq%FluidStressEnergy(ay(EV%w_ix:EV%w_ix + 1), grhov_t, dgrho_de, dgq_de)
+        else if (associated(EV%ideq)) then
             delta_pT = (grhog_t*clxg + grhor_t*clxr)/3 + grhob_t*delta_p_b + nu_stresses(1)
             pTprime = adotoa*(-4*(grhog_t + grhor_t)/3 + nu_stresses(3))
             ! Before decoupling the photon quadrupole depends on the metric shear, reconstructed inside PPF.
             tight_pi_coeff = 0._dl
             if (EV%TightCoupling) tight_pi_coeff = grhog_t*32._dl/45/opacity*k
             dgpi = grhog_t*pig + grhor_t*pir + nu_stresses(2)
-            call EV%ide_fluid%CoupledStressEnergy(dgrho_de, dgq_de, ide_cdm_source, ide_weyl_correction, &
+            call EV%ideq%CoupledStressEnergy(dgrho_de, dgq_de, ide_cdm_source, ide_weyl_correction, &
                 a, dgq, dgrho, grho, grhov_t, grhoc_t, w_dark_energy_t, gpres_noDE, etak, adotoa, k, EV%Kf(1), &
                 ay, ayprime, EV%w_ix, clxc, delta_pT, pTprime, dgpi, tight_pi_coeff, vb)
         else
@@ -2541,9 +2552,12 @@
     EV%diagnostic_dgrho = dgrho
     EV%diagnostic_sigma = sigma
 
-    if (.not. EV%is_cosmological_constant) &
-        call State%CP%DarkEnergy%PerturbationEvolve(ayprime, w_dark_energy_t, &
-        EV%w_ix, a, adotoa, k, z, ay)
+    if (EV%evolve_ideq_fluid) then
+        call EV%ideq%FluidDerivatives(a, adotoa, k, z, w_dark_energy_t, grhoc_t, grhov_t, clxc, &
+            ay(EV%w_ix:EV%w_ix + 1), ayprime(EV%w_ix:EV%w_ix + 1), ide_cdm_source)
+    else if (.not. EV%is_cosmological_constant) then
+        call State%CP%DarkEnergy%PerturbationEvolve(ayprime, w_dark_energy_t, EV%w_ix, a, adotoa, k, z, ay)
+    end if
 
     ! CDM equation of motion
     clxcdot = -k*z
@@ -2555,7 +2569,7 @@
             - coupling_beta*k*ay(EV%w_ix)
         ayprime(EV%w_ix + 1) = ayprime(EV%w_ix + 1) &
             + State%CP%DarkEnergy%CoupledFieldSource(a, grhoc_t, clxc)
-    else if (associated(EV%ide_fluid)) then
+    else if (associated(EV%ideq)) then
         clxcdot = clxcdot + ide_cdm_source
     end if
     ayprime(ix_clxc) = clxcdot
@@ -2926,7 +2940,7 @@
             State%CP%DarkEnergy%diff_rhopi_Add_Term(dgrho_de, dgq_de, grho, &
             gpres, w_dark_energy_t, State%grhok, adotoa, &
             EV%Kf(1), k, grhov_t, z, k2, ayprime, ay, EV%w_ix)
-        if (associated(EV%ide_fluid)) diff_rhopi = diff_rhopi + ide_weyl_correction
+        if (associated(EV%ideq) .and. .not. EV%evolve_ideq_fluid) diff_rhopi = diff_rhopi + ide_weyl_correction
         phi = -((dgrho + 3*dgq*adotoa/k)/EV%Kf(1) + dgpi)/(2*k2)
 
         if (associated(EV%OutputTransfer)) then

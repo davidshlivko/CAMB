@@ -6,7 +6,7 @@ POWERSPECTRUM_FILES ?= InitialPower
 REIONIZATION_FILES ?= reionization
 RECOMBINATION_FILES ?= recfast
 NONLINEAR_FILES     ?= halofit SPkNonLinear SecondOrderPK ExternalNonLinearRatio
-DARKENERGY_FILES  ?= DarkEnergyFluid DarkEnergyPPF PowellMinimize DarkEnergyQuintessence DarkEnergyIDEExponential DarkEnergyIDEFluidPPF
+DARKENERGY_FILES  ?= DarkEnergyFluid DarkEnergyPPF PowellMinimize DarkEnergyQuintessence DarkEnergyIDEExponential DarkEnergyIDEQ
 
 BISPECTRUM ?= SeparableBispectrum
 
@@ -147,7 +147,8 @@ $(CAMBLIB): $(CAMBOBJ)
 	$(AR) -r $@ $(CAMBOBJ)
 
 # A changed type-bound interface must finish compiling before its consumers in a parallel incremental build.
-equations.o camb.o: DarkEnergyIDEFluidPPF.o
+DarkEnergyIDEQ.o: DarkEnergyPPF.o DarkEnergyFluid.o
+equations.o camb.o: DarkEnergyIDEQ.o
 
 #../Makefile ../Makefile_main
 %.o: $(SOURCE_DIR)/%.f90 compiler.ver

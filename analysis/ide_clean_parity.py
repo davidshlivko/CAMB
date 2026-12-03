@@ -8,6 +8,9 @@ Run, for example::
 To check the coupled exponential spectra against the parent IDE revision, use
 `--exponential-regression --lmax 500 --clean-tree /path/to/base-ide`.
 
+Use `--ideq-ppf-regression --lmax 500` to compare both IDEQ PPF entry points
+against the pre-rename PR head, including linear matter power and sigma8.
+
 The script launches separate Python processes from each worktree, so they load
 their own Fortran extensions. Both use the same physical densities, primordial
 spectrum, RECFAST, scalar modes, linear lensing, and late-radiation setting.
@@ -32,10 +35,17 @@ import numpy as np
 sys.path.insert(0, str(Path.cwd()))
 import camb
 
-kind, output_path, lmax_text, h0_text = sys.argv[1:]
+kind, output_path, lmax_text, h0_text, *fluid_args = sys.argv[1:]
 lmax = int(lmax_text)
 pars = camb.CAMBparams()
-if kind in ("ide", "exponential"):
+if fluid_args:
+    xi, wa = map(float, fluid_args)
+    name = "IDEFluidPPF" if kind == "reference-ppf" else "IDEQ"
+    selector = {"ide_perturbations": "ppf"} if kind == "explicit-ppf" else {}
+    pars = camb.set_params(dark_energy_model=name, ide_q_model="hd_rho_de", xi=xi, w=-0.9, wa=wa,
+                           H0=67, omch2=0.12, ombh2=0.02237, mnu=0.06, tau=0.0544, **selector)
+    pars.set_matter_power(redshifts=[1, 0], kmax=1.0, nonlinear=False, silent=True)
+elif kind in ("ide", "exponential"):
     pars.set_ide_cosmology(
         V0_over_rho100=0.31,
         omc_early=0.12,
@@ -56,8 +66,20 @@ z_thermal = np.geomspace(1.0, 5000.0, 500) - 1.0
 thermal = result.get_background_redshift_evolution(
     z_thermal, vars=["x_e", "visibility"], format="array"
 )
+model_outputs = {}
+if fluid_args:
+    densities = result.get_background_densities(1 / (1 + z_distance), vars=["cdm", "de"])
+    model_outputs.update(cdm=densities["cdm"], de=densities["de"], sigma8=result.get_sigma8())
+    for species in ("delta_tot", "delta_cdm", "Weyl"):
+        _, _, power = result.get_matter_power_spectrum(minkh=0.005, maxkh=0.5, npoints=50, var1=species, var2=species)
+        model_outputs["pk_" + species] = power
+elif kind == "exponential":
+    history = result.get_ide_history(np.geomspace(1e-10, 1, 150))
+    model_outputs.update(phi=history["phi"], rho_c=history["rho_c_over_rho100"])
+
 np.savez(
     output_path,
+    **model_outputs,
     camb_module=str(Path(camb.__file__).resolve()),
     H0=result.Params.H0,
     omch2=result.Params.omch2,
@@ -72,11 +94,12 @@ np.savez(
 """
 
 
-def run_case(interpreter, tree, kind, output, lmax, h0=None):
+def run_case(interpreter, tree, kind, output, lmax, h0=None, fluid_args=()):
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["OMP_NUM_THREADS"] = "1"
     command = [str(interpreter), "-c", CASE_CODE, kind, str(output), str(lmax), "" if h0 is None else str(h0)]
+    command.extend(str(x) for x in fluid_args)
     process = subprocess.run(
         command, cwd=tree, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
     )
@@ -100,6 +123,11 @@ def compare(ide, clean):
             np.max(np.abs(ide["visibility"] - clean["visibility"])) / np.max(clean["visibility"])
         ),
     }
+    if "phi" in clean:
+        report["phi_max_scaled"] = max_scaled(ide["phi"], clean["phi"])
+        report["rho_c_max_relative"] = max_scaled(ide["rho_c"], clean["rho_c"], 0.0)
+        report["H0_relative"] = abs(float(ide["H0"] / clean["H0"] - 1))
+        report["omch2_relative"] = abs(float(ide["omch2"] / clean["omch2"] - 1))
     for name in ("unlensed", "lensed"):
         actual = ide[name][2:]
         reference = clean[name][2:]
@@ -110,8 +138,37 @@ def compare(ide, clean):
         report[f"{name}_TE_over_sqrt_TT_EE"] = float(np.max(np.abs(actual[:, 3] - reference[:, 3]) / te_scale))
         if name == "lensed":
             report["lensed_BB_max_scaled"] = max_scaled(actual[:, 2], reference[:, 2])
+        else:
+            # Pure scalar modes have identically zero unlensed BB.
+            report["unlensed_BB_max_absolute"] = float(np.max(np.abs(actual[:, 2] - reference[:, 2])))
     report["PP_max_scaled"] = max_scaled(ide["pp"][2:], clean["pp"][2:])
     return report
+
+
+def run_ppf_regression(clean_tree, ide_tree, lmax, temp):
+    reference_file = Path(temp) / "reference.npz"
+    candidate_file = Path(temp) / "candidate.npz"
+    report = {}
+    for xi in (0.0, -0.08, 0.08):
+        for wa in (0.0, -0.25):
+            settings = (xi, wa)
+            run_case(sys.executable, clean_tree, "reference-ppf", reference_file, lmax, fluid_args=settings)
+            with np.load(reference_file) as reference:
+                for selector in ("default-ppf", "explicit-ppf"):
+                    run_case(sys.executable, ide_tree, selector, candidate_file, lmax, fluid_args=settings)
+                    with np.load(candidate_file) as candidate:
+                        for data, tree in ((reference, clean_tree), (candidate, ide_tree)):
+                            if not Path(str(data["camb_module"])).resolve().is_relative_to(tree):
+                                raise RuntimeError(f"CAMB was not loaded from {tree}")
+                        comparison = compare(candidate, reference)
+                        for key in ("H0_km_s_Mpc", "omch2_ide"):
+                            del comparison[key]
+                        for key in ("cdm", "de", "sigma8", "pk_delta_tot", "pk_delta_cdm", "pk_Weyl"):
+                            comparison[key] = max_scaled(candidate[key], reference[key], 0.0)
+                        report[f"xi={xi},wa={wa},{selector}"] = comparison
+    print(json.dumps(report, indent=2, sort_keys=True))
+    if not all(np.isfinite(v) and v <= 1e-10 for case in report.values() for v in case.values()):
+        raise SystemExit("The IDEQ PPF regression exceeded 1e-10.")
 
 
 def main():
@@ -119,7 +176,9 @@ def main():
     parser.add_argument("--clean-tree", required=True, type=Path, help="separate unmodified CAMB worktree with camblib")
     parser.add_argument("--ide-tree", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--lmax", type=int, default=1000)
-    parser.add_argument(
+    comparison = parser.add_mutually_exclusive_group()
+    comparison.add_argument("--ideq-ppf-regression", action="store_true", help="compare IDEQ PPF to pre-rename PR head")
+    comparison.add_argument(
         "--exponential-regression",
         action="store_true",
         help="compare the same nonzero-beta exponential model on both trees; fail for spectral errors above 1e-10",
@@ -136,6 +195,9 @@ def main():
         parser.error("--lmax must be at least 2")
 
     with tempfile.TemporaryDirectory(prefix="ide-clean-parity-") as temp:
+        if args.ideq_ppf_regression:
+            run_ppf_regression(clean_tree, ide_tree, args.lmax, temp)
+            return
         ide_file = Path(temp) / "ide.npz"
         clean_file = Path(temp) / "clean.npz"
         kind = "exponential" if args.exponential_regression else "ide"
@@ -152,9 +214,13 @@ def main():
                 report.update(ide_module=str(ide_module), clean_module=str(clean_module), lmax=args.lmax)
                 print(json.dumps(report, indent=2, sort_keys=True))
                 if args.exponential_regression:
-                    spectral_errors = [v for k, v in report.items() if k.startswith(("lensed_", "unlensed_", "PP_"))]
-                    if not all(np.isfinite(v) and v <= 1e-10 for v in spectral_errors):
-                        raise SystemExit("The coupled exponential spectra changed relative to the reference build.")
+                    regression_errors = [
+                        v
+                        for k, v in report.items()
+                        if k not in ("H0_km_s_Mpc", "omch2_ide", "ide_module", "clean_module", "lmax")
+                    ]
+                    if not all(np.isfinite(v) and v <= 1e-10 for v in regression_errors):
+                        raise SystemExit("The coupled exponential regression exceeded 1e-10.")
 
 
 if __name__ == "__main__":

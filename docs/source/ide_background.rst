@@ -1,11 +1,10 @@
 Interacting dark energy
 =======================
 
-Coupled fluid with interacting PPF
-----------------------------------
+Phenomenological transfer with IDEQ
+-----------------------------------
 
-Select ``IDEFluidPPF`` to evolve cold dark matter and a CPL fluid with
-interacting PPF perturbations. The ``hd_rho_de`` interaction transfers
+Select ``IDEQ`` to evolve cold dark matter and a CPL dark energy fluid. The ``hd_rho_de`` interaction transfers
 energy from CDM to dark energy for positive ``xi``. Its local rate is
 
 .. math::
@@ -16,7 +15,8 @@ energy from CDM to dark energy for positive ``xi``. Its local rate is
 Use present-day ``H0`` and ``omch2``. The expansion rate in the Friedmann
 equation includes all species. The densities in the transfer law include
 only CDM and DE. The default equation of state is :math:`w_0=-0.9,\ w_a=0`.
-A CPL history may cross :math:`-1`. At nonzero coupling, choosing
+The default ``ide_perturbations="ppf"`` allows a CPL history to cross :math:`-1`.
+At nonzero coupling, choosing
 :math:`w_0=-1,\ w_a=0` would specify an interacting vacuum, which is
 incompatible with this geodesic-CDM density-dependent transfer.
 
@@ -25,17 +25,49 @@ incompatible with this geodesic-CDM density-dependent transfer.
    import camb
 
    pars = camb.set_params(
-       dark_energy_model="IDEFluidPPF", ide_q_model="hd_rho_de",
+       dark_energy_model="IDEQ", ide_q_model="hd_rho_de",
        xi=0.05, w=-0.9, wa=0, H0=67.0, ombh2=0.02237, omch2=0.12,
-       As=2.1e-9, ns=0.965, tau=0.054, lmax=1500, nonlinear=False,
+       As=2.1e-9, ns=0.965, tau=0.054, lmax=1500, lens_potential_accuracy=0, nonlinear=False,
    )
    results = camb.get_results(pars)
 
-Use the same model and interaction names in a CAMB ini file or in the CAMB
-theory's ``extra_args`` in Cobaya. The numerical parameters
-``xi``, ``w``, and ``wa`` can be sampled independently. For finite coupling
+Set ``ide_perturbations="fluid"`` to evolve the DE density and velocity with
+a constant DE rest-frame sound speed squared, :math:`0 \le c_s^2 \le 1`.
+Its default is one. In fluid mode, the CPL endpoints :math:`w_0` and
+:math:`w_0+w_a` must both lie strictly on the same side of :math:`-1`.
+An exact cosmological constant is allowed at zero coupling. Sound speed
+affects the perturbations. The background depends on ``w``, ``wa``, and ``xi``.
+At finite coupling the fluid equations integrate the DE density contrast
+:math:`\delta_{\rm de}` and momentum variable :math:`u=(1+w)v_{\rm de}`
+in CDM-comoving synchronous gauge. The PPF closure evolves :math:`\Gamma`
+and reconstructs the DE density and momentum. It uses ``cs2=1`` and a fixed
+transition scale.
+
+In Cobaya, choose the model, interaction, and closure under ``extra_args``.
+The following YAML fragment samples the sound speed in the fluid model.
+
+.. code-block:: yaml
+
+   theory:
+     camb:
+       extra_args:
+         dark_energy_model: IDEQ
+         ide_q_model: hd_rho_de
+         ide_perturbations: fluid
+         lens_potential_accuracy: 0
+   params:
+     xi: 0.04
+     w: -0.85
+     wa: 0
+     cs2:
+       prior: {min: 0, max: 1}
+
+To fix the sound speed instead, put a number such as ``cs2: 0.1`` under
+``extra_args`` and omit the ``cs2`` prior. CAMB ini files use the same
+selectors and the native key ``cs2_lam`` for the sound speed. The numerical
+parameters ``xi``, ``w``, and ``wa`` may also be sampled. At finite coupling
 use flat geometry, RECFAST, adiabatic scalar modes, and linear matter power
-and lensing. With ``xi=0`` the model reduces to CAMB's ordinary CPL PPF.
+and lensing. With ``xi=0``, each closure has its corresponding uncoupled limit.
 
 In CDM-comoving synchronous gauge, define :math:`f_i=\rho_i/(\rho_c+\rho_{\rm de})`.
 The local density law gives

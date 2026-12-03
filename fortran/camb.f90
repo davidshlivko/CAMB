@@ -368,7 +368,7 @@
     use SPkNonLinear, only: TSPkNonLinear
     use DarkEnergyFluid
     use DarkEnergyPPF
-    use DarkEnergyIDEFluidPPF, only: TIDEFluidPPF
+    use DarkEnergyIDEQ, only: TIDEQ
     use Quintessence
     use results
 #ifdef COSMOREC
@@ -552,13 +552,21 @@
 
     ! Read initial parameters.
     DarkEneryModel = UpperCase(Ini%Read_String_Default('dark_energy_model', 'fluid'))
+    if (Ini%HasKey('ide-perturbations')) then
+        ErrMsg = 'Use ide_perturbations (with an underscore) for IDEQ'
+        return
+    end if
+    if (Ini%HasKey('ide_perturbations') .and. DarkEneryModel /= 'IDEQ') then
+        ErrMsg = 'ide_perturbations is specific to dark_energy_model = IDEQ'
+        return
+    end if
     if (allocated(P%DarkEnergy)) deallocate(P%DarkEnergy)
     if (DarkEneryModel == 'FLUID') then
         allocate(TDarkEnergyFluid :: P%DarkEnergy)
     else if (DarkEneryModel == 'PPF') then
         allocate(TDarkEnergyPPF :: P%DarkEnergy)
-    else if (DarkEneryModel == 'IDEFLUIDPPF') then
-        allocate(TIDEFluidPPF :: P%DarkEnergy)
+    else if (DarkEneryModel == 'IDEQ') then
+        allocate(TIDEQ :: P%DarkEnergy)
     else if (DarkEneryModel == 'AXIONEFFECTIVEFLUID') then
         allocate(TAxionEffectiveFluid :: P%DarkEnergy)
     else if (DarkEneryModel == 'EARLYQUINTESSENCE') then

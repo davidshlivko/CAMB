@@ -1,9 +1,10 @@
     ! Coupled dark fluids in the synchronous, CDM-comoving gauge. Q here is the
     ! cosmic-time source of DE: positive xi transfers energy from CDM into DE.
-    module DarkEnergyIDEFluidPPF
+    module DarkEnergyIDEQ
     use precision
     use classes, only: TCAMBdata, TPythonInterfacedClass
     use config, only: GlobalError, error_darkenergy, global_error_flag
+    use DarkEnergyFluid, only: TDarkEnergyFluid
     use DarkEnergyPPF, only: TDarkEnergyPPF
     use results, only: CAMBdata
     use MassiveNu, only: ThermalNuBackground
@@ -12,12 +13,14 @@
     implicit none
     private
 
-    integer, parameter :: hd_rho_de = 1, n_history = 2049
+    integer, parameter :: hd_rho_de = 1, ppf_perturbations = 1, fluid_perturbations = 2, n_history = 2049
     real(dl), parameter :: log_a_min = log(1.e-12_dl), dlog_a = -log_a_min/(n_history - 1)
 
-    type, extends(TDarkEnergyPPF) :: TIDEFluidPPF
+    type, extends(TDarkEnergyPPF) :: TIDEQ
         real(dl) :: xi = 0._dl
         integer :: q_model = hd_rho_de
+        integer :: perturbations = ppf_perturbations
+        type(TDarkEnergyFluid), private :: uncoupled_fluid
         real(dl), private :: grhoc0, grhode0, grhor0, grhob0, grhok0
         real(dl), allocatable, private :: nu_grho(:), nu_mass(:), history(:, :), slopes(:, :)
     contains
@@ -28,26 +31,34 @@
     procedure :: ExpansionLogSlope => FluidExpansionLogSlope
     procedure :: BackgroundDensityAndPressure => FluidBackgroundDensityAndPressure
     procedure :: grho_de => FluidRelativeDensity
+    procedure :: UsesFluidPerturbations
+    procedure :: PerturbedStressEnergy => UncoupledStressEnergy
+    procedure :: PerturbationEvolve => UncoupledEvolve
+    procedure :: diff_rhopi_Add_Term => IDEQDiffRhopi
+    procedure :: FluidInitial
+    procedure, nopass :: FluidStressEnergy
+    procedure :: FluidDerivatives
     procedure :: CoupledStressEnergy
     procedure :: CDMLossRate
     procedure, nopass :: PythonClass => FluidPythonClass
-    procedure, nopass :: SelfPointer => TIDEFluidPPF_SelfPointer
+    procedure, nopass :: SelfPointer => TIDEQ_SelfPointer
     end type
 
-    public :: TIDEFluidPPF, SetXi, GetXi, SetQModel, GetQModel, EvaluateTransferLaw, LinearTransfer
+    public :: TIDEQ, SetXi, GetXi, SetQModel, GetQModel, EvaluateTransferLaw, LinearTransfer
+    public :: SetPerturbations, GetPerturbations
     procedure(TClassRungeKuttaDP45) :: RungeKuttaDP45
 
     contains
 
     function FluidPythonClass() result(name)
     character(len=:), allocatable :: name
-    name = 'IDEFluidPPF'
+    name = 'IDEQ'
     end function
 
-    subroutine TIDEFluidPPF_SelfPointer(cptr, P)
+    subroutine TIDEQ_SelfPointer(cptr, P)
     use iso_c_binding
     type(c_ptr) :: cptr
-    type(TIDEFluidPPF), pointer :: obj
+    type(TIDEQ), pointer :: obj
     class(TPythonInterfacedClass), pointer :: P
     call c_f_pointer(cptr, obj)
     P => obj
@@ -56,37 +67,54 @@
     ! The base Fortran type contains private splines beyond the Python-visible
     ! prefix. Access these additional input fields using the native type layout.
     subroutine SetXi(this, xi)
-    type(TIDEFluidPPF), intent(inout) :: this
+    type(TIDEQ), intent(inout) :: this
     real(dl), intent(in) :: xi
     this%xi = xi
     end subroutine
 
     subroutine GetXi(this, xi)
-    type(TIDEFluidPPF), intent(in) :: this
+    type(TIDEQ), intent(in) :: this
     real(dl), intent(out) :: xi
     xi = this%xi
     end subroutine
 
     subroutine SetQModel(this, index)
-    type(TIDEFluidPPF), intent(inout) :: this
+    type(TIDEQ), intent(inout) :: this
     integer, intent(in) :: index
     this%q_model = index
     end subroutine
 
     subroutine GetQModel(this, index)
-    type(TIDEFluidPPF), intent(in) :: this
+    type(TIDEQ), intent(in) :: this
     integer, intent(out) :: index
     index = this%q_model
     end subroutine
 
+    subroutine SetPerturbations(this, index)
+    type(TIDEQ), intent(inout) :: this
+    integer, intent(in) :: index
+    this%perturbations = index
+    end subroutine
+
+    subroutine GetPerturbations(this, index)
+    type(TIDEQ), intent(in) :: this
+    integer, intent(out) :: index
+    index = this%perturbations
+    end subroutine
+
+    logical function UsesFluidPerturbations(this)
+    class(TIDEQ), intent(in) :: this
+    UsesFluidPerturbations = this%perturbations == fluid_perturbations
+    end function
+
     logical function FluidHasCoupledCDM(this)
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     FluidHasCoupledCDM = this%xi /= 0._dl
     end function
 
     subroutine FluidReadParams(this, Ini)
     use IniObjects
-    class(TIDEFluidPPF) :: this
+    class(TIDEQ) :: this
     class(TIniFile), intent(in) :: Ini
 
     this%w_lam = Ini%Read_Double('w', -0.9_dl)
@@ -95,12 +123,20 @@
     this%xi = Ini%Read_Double('xi', 0._dl)
     this%use_tabulated_w = Ini%Read_Logical('use_tabulated_w', .false.)
     if (Ini%Read_String_Default('ide_q_model', 'hd_rho_de') /= 'hd_rho_de') then
-        call GlobalError('IDEFluidPPF: unknown ide_q_model', error_darkenergy)
+        call GlobalError('IDEQ: unknown ide_q_model', error_darkenergy)
     end if
+    select case (Ini%Read_String_Default('ide_perturbations', 'ppf'))
+    case ('ppf')
+        this%perturbations = ppf_perturbations
+    case ('fluid')
+        this%perturbations = fluid_perturbations
+    case default
+        call GlobalError('IDEQ: ide_perturbations must be ppf or fluid', error_darkenergy)
+    end select
     end subroutine
 
     subroutine FluidInit(this, State)
-    class(TIDEFluidPPF), intent(inout) :: this
+    class(TIDEQ), intent(inout) :: this
     class(TCAMBdata), intent(in), target :: State
     type(RungeKuttaDP45Settings) :: settings
     real(dl) :: loga, target, y(2), work(2, 9)
@@ -108,21 +144,51 @@
 
     if (allocated(this%history)) deallocate(this%history, this%slopes)
     if (allocated(this%nu_grho)) deallocate(this%nu_grho, this%nu_mass)
-    call this%TDarkEnergyPPF%Init(State)
-    if (global_error_flag /= 0) return
     if (.not. all(ieee_is_finite([this%w_lam, this%wa, this%xi])) .or. this%q_model /= hd_rho_de .or. &
         this%use_tabulated_w .or. this%no_perturbations .or. this%w_lam + this%wa > 0._dl) then
-        call GlobalError('IDEFluidPPF requires finite CPL inputs, w0+wa <= 0, and hd_rho_de', error_darkenergy)
+        call GlobalError('IDEQ requires finite CPL inputs, w0+wa <= 0, and hd_rho_de', error_darkenergy)
         return
     end if
-    if (this%xi == 0._dl) return
-    if (this%w_lam == -1._dl .and. this%wa == 0._dl) then
-        call GlobalError('IDEFluidPPF: a geodesic interacting vacuum is incompatible with this local Q', &
+    if (this%xi /= 0._dl .and. this%w_lam == -1._dl .and. this%wa == 0._dl) then
+        call GlobalError('IDEQ: a geodesic interacting vacuum is incompatible with this local Q', &
             error_darkenergy)
         return
     end if
-    this%is_cosmological_constant = .false.
-    this%num_perturb_equations = 1
+    select case (this%perturbations)
+    case (ppf_perturbations)
+        call this%TDarkEnergyPPF%Init(State)
+        if (global_error_flag /= 0 .or. this%xi == 0._dl) return
+        this%is_cosmological_constant = .false.
+        this%num_perturb_equations = 1
+    case (fluid_perturbations)
+        if (.not. ieee_is_finite(this%cs2_lam) .or. this%cs2_lam < 0._dl .or. this%cs2_lam > 1._dl) then
+            call GlobalError('IDEQ fluid requires a finite rest-frame cs2 in [0,1]', error_darkenergy)
+            return
+        end if
+        this%is_cosmological_constant = this%w_lam == -1._dl .and. this%wa == 0._dl
+        if (this%is_cosmological_constant) then
+            this%num_perturb_equations = 0
+            return
+        end if
+        if (min(this%w_lam, this%w_lam + this%wa) <= -1._dl .and. &
+            max(this%w_lam, this%w_lam + this%wa) >= -1._dl) then
+            call GlobalError('IDEQ fluid requires w to stay strictly on one side of -1; use ide_perturbations = ppf', &
+                error_darkenergy)
+            return
+        end if
+        this%num_perturb_equations = 2
+        if (this%xi == 0._dl) then
+            call this%TDarkEnergyPPF%TDarkEnergyEqnOfState%Init(State)
+            if (this%is_cosmological_constant) this%num_perturb_equations = 0
+            this%uncoupled_fluid%w_lam = this%w_lam
+            this%uncoupled_fluid%wa = this%wa
+            this%uncoupled_fluid%cs2_lam = this%cs2_lam
+            return
+        end if
+    case default
+        call GlobalError('IDEQ: unknown perturbation closure', error_darkenergy)
+        return
+    end select
     select type (State)
     class is(CAMBdata)
         this%grhoc0 = State%grhoc
@@ -133,11 +199,11 @@
         this%nu_grho = State%grhormass
         this%nu_mass = State%nu_masses
     class default
-        call GlobalError('IDEFluidPPF requires CAMBdata', error_darkenergy)
+        call GlobalError('IDEQ requires CAMBdata', error_darkenergy)
         return
     end select
     if (min(this%grhoc0, this%grhode0) <= 0._dl) then
-        call GlobalError('IDEFluidPPF requires positive present-day CDM and DE densities', error_darkenergy)
+        call GlobalError('IDEQ requires positive present-day CDM and DE densities', error_darkenergy)
         return
     end if
 
@@ -154,14 +220,14 @@
         target = (i - 1 - n_history)*dlog_a
         call RungeKuttaDP45(this, 2, FluidEvolution, loga, y, target, 1.e-10_dl, ind, settings, 2, work)
         if (ind < 0 .or. global_error_flag /= 0) then
-            if (global_error_flag == 0) call GlobalError('IDEFluidPPF background integration failed', error_darkenergy)
+            if (global_error_flag == 0) call GlobalError('IDEQ background integration failed', error_darkenergy)
             return
         end if
     end do
     end subroutine
 
     subroutine ExpansionTerms(this, a, non_dark4, non_dark_enthalpy4)
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     real(dl), intent(in) :: a
     real(dl), intent(out) :: non_dark4, non_dark_enthalpy4
     real(dl) :: rhonu, pnu
@@ -178,7 +244,7 @@
     end subroutine
 
     subroutine FluidEvolution(this, num, loga, y, yprime)
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     integer, intent(in) :: num
     real(dl), intent(in) :: loga, y(num)
     real(dl), intent(out) :: yprime(num)
@@ -192,19 +258,19 @@
     dark4 = a*(de3 + c3)
     call ExpansionTerms(this, a, other4, enthalpy4)
     if (.not. all(ieee_is_finite([c3, de3, dark4 + other4])) .or. min(c3, de3, dark4 + other4) <= 0._dl) then
-        call GlobalError('IDEFluidPPF: dark densities or Friedmann density left the positive domain', error_darkenergy)
+        call GlobalError('IDEQ: dark densities or Friedmann density left the positive domain', error_darkenergy)
         return
     end if
     call EvaluateTransferLaw(this%q_model, this%xi, c3/a, de3/a, frequency, power_c, power_de)
     transfer = frequency*a/sqrt((dark4 + other4)/3)
     yprime(1) = -transfer*de3/c3
     yprime(2) = -3*(this%w_lam + (1 - a)*this%wa) + transfer
-    if (.not. all(ieee_is_finite(yprime))) call GlobalError('IDEFluidPPF: singular transfer rate', error_darkenergy)
+    if (.not. all(ieee_is_finite(yprime))) call GlobalError('IDEQ: singular transfer rate', error_darkenergy)
     end subroutine
 
     subroutine DarkDensities(this, a, c3, de3)
     ! Return kappa*a^3*rho_i. Hermite interpolation uses the ODE derivatives in log a.
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     real(dl), intent(in) :: a
     real(dl), intent(out) :: c3, de3
     type(RungeKuttaDP45Settings) :: settings
@@ -222,7 +288,7 @@
             ind = 1
             call RungeKuttaDP45(this, 2, FluidEvolution, start, y, loga, 1.e-10_dl, ind, settings, 2, work)
             if (ind < 0 .and. global_error_flag == 0) then
-                call GlobalError('IDEFluidPPF: future background integration failed', error_darkenergy)
+                call GlobalError('IDEQ: future background integration failed', error_darkenergy)
             end if
         end if
     else
@@ -237,7 +303,7 @@
     end subroutine
 
     real(dl) function FluidCDMGrhoa4(this, a, grhoc0)
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     real(dl), intent(in) :: a, grhoc0
     real(dl) :: c3, de3
     if (this%xi == 0._dl .or. a <= 0._dl) then
@@ -249,7 +315,7 @@
     end function
 
     real(dl) function FluidRelativeDensity(this, a)
-    class(TIDEFluidPPF) :: this
+    class(TIDEQ) :: this
     real(dl), intent(in) :: a
     real(dl) :: c3, de3
     if (this%xi == 0._dl) then
@@ -263,7 +329,7 @@
     end function
 
     subroutine FluidBackgroundDensityAndPressure(this, grhov, a, grhov_t, w)
-    class(TIDEFluidPPF), intent(inout) :: this
+    class(TIDEQ), intent(inout) :: this
     real(dl), intent(in) :: grhov, a
     real(dl), intent(out) :: grhov_t
     real(dl), intent(out), optional :: w
@@ -277,7 +343,7 @@
     end subroutine
 
     real(dl) function FluidExpansionLogSlope(this, a)
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     real(dl), intent(in) :: a
     real(dl) :: c3, de3, other4, enthalpy4, w
     call DarkDensities(this, a, c3, de3)
@@ -306,7 +372,7 @@
     end subroutine
 
     real(dl) function CDMLossRate(this, grhoc_t, grhov_t)
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     real(dl), intent(in) :: grhoc_t, grhov_t
     real(dl) :: frequency, power_c, power_de
     call EvaluateTransferLaw(this%q_model, this%xi, grhoc_t, grhov_t, frequency, power_c, power_de)
@@ -320,13 +386,95 @@
     cdm_source = (gq*delta_c - delta_gq)/gc
     end subroutine
 
+    subroutine UncoupledStressEnergy(this, dgrhoe, dgqe, &
+        a, dgq, dgrho, grho, grhov_t, w, gpres_noDE, etak, adotoa, k, kf1, ay, ayprime, w_ix)
+    class(TIDEQ), intent(inout) :: this
+    real(dl), intent(out) :: dgrhoe, dgqe
+    real(dl), intent(in) :: a, dgq, dgrho, grho, grhov_t, w, gpres_noDE, etak, adotoa, k, kf1, ay(*)
+    real(dl), intent(inout) :: ayprime(*)
+    integer, intent(in) :: w_ix
+    if (this%UsesFluidPerturbations()) then
+        call this%uncoupled_fluid%PerturbedStressEnergy(dgrhoe, dgqe, a, dgq, dgrho, grho, grhov_t, w, &
+            gpres_noDE, etak, adotoa, k, kf1, ay, ayprime, w_ix)
+    else
+        call this%TDarkEnergyPPF%PerturbedStressEnergy(dgrhoe, dgqe, a, dgq, dgrho, grho, grhov_t, w, &
+            gpres_noDE, etak, adotoa, k, kf1, ay, ayprime, w_ix)
+    end if
+    end subroutine
+
+    subroutine UncoupledEvolve(this, ayprime, w, w_ix, a, adotoa, k, z, y)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(inout) :: ayprime(:)
+    real(dl), intent(in) :: w, a, adotoa, k, z, y(:)
+    integer, intent(in) :: w_ix
+    if (this%xi == 0._dl .and. this%UsesFluidPerturbations()) then
+        call this%uncoupled_fluid%PerturbationEvolve(ayprime, w, w_ix, a, adotoa, k, z, y)
+    end if
+    end subroutine
+
+    function IDEQDiffRhopi(this, dgrhoe, dgqe, grho, gpres, w, grhok, adotoa, &
+        Kf1, k, grhov_t, z, k2, yprime, y, w_ix) result(ppiedot)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(in) :: dgrhoe, dgqe, grho, gpres, w, grhok, adotoa, Kf1, k, grhov_t, z, k2, yprime(:), y(:)
+    integer, intent(in) :: w_ix
+    real(dl) :: ppiedot
+    if (this%UsesFluidPerturbations()) then
+        ppiedot = 0._dl
+    else
+        ppiedot = this%TDarkEnergyPPF%diff_rhopi_Add_Term(dgrhoe, dgqe, grho, gpres, w, grhok, adotoa, &
+            Kf1, k, grhov_t, z, k2, yprime, y, w_ix)
+    end if
+    end function
+
+    subroutine FluidInitial(this, y, tau, k, clxc)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(out) :: y(2)
+    real(dl), intent(in) :: tau, k, clxc
+    real(dl) :: w_early, normalization
+    ! Regular adiabatic radiation-era mode: h = -2*delta_c at leading order,
+    ! h proportional to tau^2, H_d/H -> 0. The evolved variables are delta_e and (1+w)*v_e.
+    w_early = this%w_lam + this%wa
+    normalization = 2*clxc*(1 + w_early)/(8 + 6*this%cs2_lam - 12*w_early)
+    y(1) = normalization*(4 - 3*this%cs2_lam)
+    y(2) = normalization*this%cs2_lam*k*tau
+    end subroutine
+
+    pure subroutine FluidStressEnergy(y, grhov_t, dgrhoe, dgqe)
+    real(dl), intent(in) :: y(2), grhov_t
+    real(dl), intent(out) :: dgrhoe, dgqe
+    dgrhoe = grhov_t*y(1)
+    dgqe = grhov_t*y(2)
+    end subroutine
+
+    subroutine FluidDerivatives(this, a, adotoa, k, z, w, grhoc_t, grhov_t, clxc, y, yprime, cdm_source)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(in) :: a, adotoa, k, z, w, grhoc_t, grhov_t, clxc, y(2)
+    real(dl), intent(out) :: yprime(2), cdm_source
+    real(dl) :: frequency, power_c, power_de, gq, delta_gq, rho_prime_over_rho, wprime, pressure_over_rho
+
+    call EvaluateTransferLaw(this%q_model, this%xi, grhoc_t, grhov_t, frequency, power_c, power_de)
+    gq = grhov_t*frequency
+    call LinearTransfer(gq, grhoc_t, gq*power_de, gq*power_c, clxc, y(1), delta_gq, cdm_source)
+
+    ! Transform delta p_rest = cs^2 delta rho_rest into synchronous gauge.
+    ! p' - cs^2 rho' stays well defined even when the background rho' vanishes.
+    rho_prime_over_rho = -3*adotoa*(1 + w) + frequency
+    wprime = -a*adotoa*this%wa
+    pressure_over_rho = this%cs2_lam*y(1) + (wprime + (w - this%cs2_lam)*rho_prime_over_rho)*y(2)/((1 + w)*k)
+    ! Energy transfer enters the continuity equation with the opposite sign to CDM's.
+    ! The spatial transfer is zero in the CDM frame, so (rho_e*u_e)' + 4 H rho_e*u_e = k*delta p_e.
+    yprime(1) = -k*(y(2) + (1 + w)*z) - 3*adotoa*(pressure_over_rho - w*y(1)) &
+        + delta_gq/grhov_t - frequency*y(1)
+    yprime(2) = -(4*adotoa + rho_prime_over_rho)*y(2) + k*pressure_over_rho
+    end subroutine
+
     subroutine CoupledStressEnergy(this, dgrhoe, dgqe, dgrho_de_cdm_source, weyl_correction, &
         a, dgq, dgrho, grho, grhov_t, grhoc_t, w, gpres_noDE, etak, adotoa, k, kf1, ay, ayprime, w_ix, &
         clxc, delta_pT, pTprime, dgpi, tight_pi_coeff, vb)
     ! Li & Zhang (2023), eqs. (4.14),(4.17),(5.17)-(5.21) in CAMB units:
     ! density/pressure/momentum/stress are scaled by kappa*a^2; gQ = kappa*a^3 Q_de.
     ! pTprime is kappa*a^2 times the physical non-DE pressure's conformal-time derivative.
-    class(TIDEFluidPPF), intent(in) :: this
+    class(TIDEQ), intent(in) :: this
     integer, intent(in) :: w_ix
     real(dl), intent(in) :: a, dgq, dgrho, grho, grhov_t, grhoc_t, w, gpres_noDE, etak, adotoa, k, kf1
     real(dl), intent(in) :: ay(*), clxc, delta_pT, pTprime, dgpi, tight_pi_coeff, vb
@@ -374,4 +522,4 @@
     weyl_correction = ((dloggq - 2*adotoa)*x + gq*vtprime/k - delta_gq)/kf1
     end subroutine
 
-    end module DarkEnergyIDEFluidPPF
+    end module DarkEnergyIDEQ

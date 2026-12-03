@@ -710,6 +710,8 @@
     w = 0
     y = 0
     taustart = GetTauStart(min(500._dl, EV%q))
+    ! Honor an earlier requested growing-mode sample on the coupled fluid trajectory.
+    if (EV%evolve_ideq_fluid .and. times(1) > 0._dl) taustart = min(taustart, times(1))
     if (global_error_flag /= 0) return
     call initial(EV, y, taustart)
     if (global_error_flag /= 0) return
@@ -741,9 +743,9 @@
             call Data%CP%DarkEnergy%ScalarBackgroundAtA(a, phi_background, phidot_background, adotoa)
             ddelta = ddelta - Data%CP%DarkEnergy%CouplingBeta()*phidot_background &
                 *grhoc_weight/(Data%grhob + grhoc_weight)*(y(ix_clxc) - delta)
-        else if (associated(EV%ide_fluid)) then
-            call EV%ide_fluid%BackgroundDensityAndPressure(Data%grhov, a, grhov_t)
-            cdm_loss_rate = EV%ide_fluid%CDMLossRate(grhoc_weight/a, grhov_t)
+        else if (associated(EV%ideq)) then
+            call EV%ideq%BackgroundDensityAndPressure(Data%grhov, a, grhov_t)
+            cdm_loss_rate = EV%ideq%CDMLossRate(grhoc_weight/a, grhov_t)
             ddelta = ddelta - cdm_loss_rate*grhoc_weight/(Data%grhob + grhoc_weight)*(y(ix_clxc) - delta)
         end if
         growth = ddelta/delta/adotoa

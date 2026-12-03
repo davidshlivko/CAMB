@@ -152,8 +152,8 @@ class DarkEnergyPPF(DarkEnergyEqnOfState):
 
 
 @fortran_class
-class IDEFluidPPF(DarkEnergyPPF):
-    r"""Interacting CDM and CPL dark energy with an interacting-PPF closure.
+class IDEQ(DarkEnergyEqnOfState):
+    r"""Interacting CDM and CPL dark energy with PPF or rest-frame fluid perturbations.
 
     For `hd_rho_de`, :math:`Q_{\rm de}=\xi H_d\rho_{\rm de}` with
     :math:`H_d^2=8\pi G(\rho_c+\rho_{\rm de})/3` and transfer parallel to
@@ -161,10 +161,11 @@ class IDEFluidPPF(DarkEnergyPPF):
     Use today's H0 and omch2 as cosmological inputs.
     """
 
-    _fortran_class_module_ = "DarkEnergyIDEFluidPPF"
-    _fortran_class_name_ = "TIDEFluidPPF"
-    _ini_name = "IDEFluidPPF"
+    _fortran_class_module_ = "DarkEnergyIDEQ"
+    _fortran_class_name_ = "TIDEQ"
+    _ini_name = "IDEQ"
     _q_models: ClassVar[dict[str, int]] = {"hd_rho_de": 1}
+    _closures: ClassVar[dict[str, int]] = {"ppf": 1, "fluid": 2}
 
     def __init__(self, **kwargs):
         super().__init__()
@@ -174,64 +175,103 @@ class IDEFluidPPF(DarkEnergyPPF):
     @property
     def xi(self):
         value = c_double()
-        _fluid_get_xi(byref(self), byref(value))
+        _ideq_get_xi(byref(self), byref(value))
         return value.value
 
     @xi.setter
     def xi(self, value):
-        _fluid_set_xi(byref(self), byref(c_double(value)))
+        _ideq_set_xi(byref(self), byref(c_double(value)))
+
+    @staticmethod
+    def _selector_index(key, name, choices):
+        if name not in choices:
+            raise CAMBValueError(f"Unknown {key} {name!r}. Available choices: {', '.join(choices)}")
+        return c_int(choices[name])
 
     @property
     def ide_q_model(self):
         index = c_int()
-        _fluid_get_q_model(byref(self), byref(index))
+        _ideq_get_q_model(byref(self), byref(index))
         return next(name for name, value in self._q_models.items() if value == index.value)
 
     @ide_q_model.setter
     def ide_q_model(self, name):
-        if name not in self._q_models:
-            raise CAMBValueError(f"Unknown ide_q_model {name!r}. Available choices: {', '.join(self._q_models)}")
-        _fluid_set_q_model(byref(self), byref(c_int(self._q_models[name])))
+        index = self._selector_index("ide_q_model", name, self._q_models)
+        _ideq_set_q_model(byref(self), byref(index))
 
-    def set_params(self, w=None, wa=None, xi=None, ide_q_model=None, cs2=1.0):
-        """Update the CPL equation of state, coupling amplitude, and interaction law."""
+    @property
+    def ide_perturbations(self):
+        index = c_int()
+        _ideq_get_perturbations(byref(self), byref(index))
+        return next(name for name, value in self._closures.items() if value == index.value)
+
+    @ide_perturbations.setter
+    def ide_perturbations(self, name):
+        index = self._selector_index("ide_perturbations", name, self._closures)
+        _ideq_set_perturbations(byref(self), byref(index))
+
+    def set_params(self, w=None, wa=None, xi=None, ide_q_model=None, ide_perturbations=None, cs2=None):
+        """Update the equation of state, interaction, and perturbation closure.
+
+        :param ide_perturbations: "ppf" (default) or "fluid"
+        :param cs2: DE rest-frame sound speed squared for fluid perturbations (default 1)
+        """
         w = self.w if w is None else w
         wa = self.wa if wa is None else wa
         xi = self.xi if xi is None else xi
+        cs2 = self.cs2 if cs2 is None else cs2
+        closure = self.ide_perturbations if ide_perturbations is None else ide_perturbations
         if not np.all(np.isfinite([w, wa, xi])) or w + wa > 0:
-            raise CAMBValueError("IDEFluidPPF requires finite w, wa, xi and w + wa <= 0")
-        if xi != 0 and w == -1 and wa == 0:
-            raise CAMBValueError("IDEFluidPPF requires evolving or non-vacuum DE for nonzero xi")
-        if cs2 != 1:
-            raise CAMBValueError("IDEFluidPPF uses cs2=1 for the PPF transition scale")
+            raise CAMBValueError("IDEQ requires finite w, wa, xi and w + wa <= 0")
+        vacuum = w == -1 and wa == 0
+        if xi != 0 and vacuum:
+            raise CAMBValueError("IDEQ requires evolving or non-vacuum DE for nonzero xi")
+        if closure == "ppf" and cs2 != 1:
+            raise CAMBValueError("IDEQ uses cs2=1 for the PPF transition scale")
+        if closure == "fluid":
+            if not np.isfinite(cs2) or not 0 <= cs2 <= 1:
+                raise CAMBValueError("IDEQ fluid perturbations require 0 <= cs2 <= 1")
+            if not vacuum and min(w, w + wa) <= -1 <= max(w, w + wa):
+                raise CAMBValueError(
+                    "IDEQ fluid perturbations require w(a) to stay on one side of -1. "
+                    "Use ide_perturbations='ppf' for histories touching or crossing -1"
+                )
+        closure_index = self._selector_index("ide_perturbations", closure, self._closures)
         if ide_q_model is not None:
             self.ide_q_model = ide_q_model
-        self.w, self.wa, self.xi = w, wa, xi
+        _ideq_set_perturbations(byref(self), byref(closure_index))
+        self.w, self.wa, self.xi, self.cs2 = w, wa, xi, cs2
         return self
 
     def set_w_a_table(self, a, w):
-        raise CAMBValueError("IDEFluidPPF uses the CPL equation of state")
+        raise CAMBValueError("IDEQ uses the CPL equation of state")
 
     def write_ini(self, state):
         super().write_ini(state)
-        state.write_fields(self, names=("xi", "ide_q_model"))
+        state.write_fields(self, names=("xi", "ide_q_model", "ide_perturbations"))
 
     def __getstate__(self):
-        return dict(super().__getstate__(), xi=self.xi, ide_q_model=self.ide_q_model)
+        return dict(
+            super().__getstate__(), xi=self.xi, ide_q_model=self.ide_q_model, ide_perturbations=self.ide_perturbations
+        )
 
 
 # These fields follow Fortran spline storage omitted from the ctypes parent layout.
-_fluid_get_xi = lib_import("DarkEnergyIDEFluidPPF", "", "GetXi")
-_fluid_set_xi = lib_import("DarkEnergyIDEFluidPPF", "", "SetXi")
-_fluid_get_q_model = lib_import("DarkEnergyIDEFluidPPF", "", "GetQModel")
-_fluid_set_q_model = lib_import("DarkEnergyIDEFluidPPF", "", "SetQModel")
+_ideq_get_xi = lib_import("DarkEnergyIDEQ", "", "GetXi")
+_ideq_set_xi = lib_import("DarkEnergyIDEQ", "", "SetXi")
+_ideq_get_q_model = lib_import("DarkEnergyIDEQ", "", "GetQModel")
+_ideq_set_q_model = lib_import("DarkEnergyIDEQ", "", "SetQModel")
+_ideq_get_perturbations = lib_import("DarkEnergyIDEQ", "", "GetPerturbations")
+_ideq_set_perturbations = lib_import("DarkEnergyIDEQ", "", "SetPerturbations")
 for _func, _arg in (
-    (_fluid_get_xi, c_double),
-    (_fluid_set_xi, c_double),
-    (_fluid_get_q_model, c_int),
-    (_fluid_set_q_model, c_int),
+    (_ideq_get_xi, c_double),
+    (_ideq_set_xi, c_double),
+    (_ideq_get_q_model, c_int),
+    (_ideq_set_q_model, c_int),
+    (_ideq_get_perturbations, c_int),
+    (_ideq_set_perturbations, c_int),
 ):
-    _func.argtypes = [POINTER(IDEFluidPPF), POINTER(_arg)]
+    _func.argtypes = [POINTER(IDEQ), POINTER(_arg)]
     _func.restype = None
 
 

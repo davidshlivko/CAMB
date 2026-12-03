@@ -23,7 +23,7 @@ from .baseconfig import (
     numpy_1d,
     numpy_1d_int,
 )
-from .dark_energy import DarkEnergyEqnOfState, DarkEnergyModel, IDEExponential, IDEFluidPPF
+from .dark_energy import IDEQ, DarkEnergyEqnOfState, DarkEnergyModel, IDEExponential
 from .initialpower import InitialPower, SplinedInitialPower
 from .nonlinear import NonLinearModel
 from .recombination import RecombinationModel
@@ -456,7 +456,7 @@ class CAMBparams(F2003Class):
     @property
     def _has_coupled_cdm(self):
         de = self.DarkEnergy
-        return isinstance(de, IDEExponential) or isinstance(de, IDEFluidPPF) and de.xi != 0
+        return isinstance(de, IDEExponential) or isinstance(de, IDEQ) and de.xi != 0
 
     def write_ini(self, ini_filename, validate=True):
         """
@@ -1009,15 +1009,15 @@ class CAMBparams(F2003Class):
         :param use_tabulated_w: whether use interpolated w
         :param wde_a_array: array of scale factors
         :param wde_w_array: array of w(a)
-        :param dark_energy_model: equation-of-state model name, e.g. 'fluid', 'ppf' or 'IDEFluidPPF'
-        :param model_params: model-specific parameters such as xi and ide_q_model for IDEFluidPPF
+        :param dark_energy_model: equation-of-state model name, e.g. 'fluid', 'ppf' or 'IDEQ'
+        :param model_params: IDEQ options include xi, ide_q_model and ide_perturbations
         :return: self
         """
 
         de = self.make_class_named(dark_energy_model, DarkEnergyEqnOfState)
         if use_tabulated_w or wde_a_array is not None or wde_w_array is not None:
-            if isinstance(de, IDEFluidPPF):
-                raise CAMBValueError("IDEFluidPPF uses the CPL equation of state")
+            if isinstance(de, IDEQ):
+                raise CAMBValueError("IDEQ uses the CPL equation of state")
             model_params.update(use_tabulated_w=use_tabulated_w, wde_a_array=wde_a_array, wde_w_array=wde_w_array)
         de.set_params(w=de.w if w is None else w, wa=wa, cs2=cs2, **model_params)
         self.DarkEnergy = de

@@ -28,7 +28,7 @@ Dark Energy models
    :show-inheritance:
    :members:
 
-.. autoclass:: camb.dark_energy.IDEFluidPPF
+.. autoclass:: camb.dark_energy.IDEQ
    :show-inheritance:
    :members:
 
