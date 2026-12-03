@@ -1,9 +1,12 @@
-"""Compare the IDE Lambda-CDM limit with a separate, clean CAMB worktree.
+"""Compare IDE spectra with spectra from a separately built CAMB worktree.
 
 Run, for example::
 
     OMP_NUM_THREADS=1 python analysis/ide_clean_parity.py \
         --clean-tree /private/tmp/camb-ide-clean-20261115
+
+To check the coupled exponential spectra against the parent IDE revision, use
+`--exponential-regression --lmax 500 --clean-tree /path/to/base-ide`.
 
 The script launches separate Python processes from each worktree, so they load
 their own Fortran extensions. Both use the same physical densities, primordial
@@ -32,12 +35,12 @@ import camb
 kind, output_path, lmax_text, h0_text = sys.argv[1:]
 lmax = int(lmax_text)
 pars = camb.CAMBparams()
-if kind == "ide":
+if kind in ("ide", "exponential"):
     pars.set_ide_cosmology(
         V0_over_rho100=0.31,
         omc_early=0.12,
-        beta=0.0,
-        lam=0.0,
+        beta=0.08 if kind == "exponential" else 0.0,
+        lam=0.7 if kind == "exponential" else 0.0,
         ombh2=0.02237,
         mnu=0.06,
         tau=0.0544,
@@ -105,6 +108,8 @@ def compare(ide, clean):
         te_scale = np.sqrt(np.maximum(reference[:, 0] * reference[:, 1], 0.0))
         te_scale = np.maximum(te_scale, 1e-5 * np.max(te_scale))
         report[f"{name}_TE_over_sqrt_TT_EE"] = float(np.max(np.abs(actual[:, 3] - reference[:, 3]) / te_scale))
+        if name == "lensed":
+            report["lensed_BB_max_scaled"] = max_scaled(actual[:, 2], reference[:, 2])
     report["PP_max_scaled"] = max_scaled(ide["pp"][2:], clean["pp"][2:])
     return report
 
@@ -114,9 +119,16 @@ def main():
     parser.add_argument("--clean-tree", required=True, type=Path, help="separate unmodified CAMB worktree with camblib")
     parser.add_argument("--ide-tree", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--lmax", type=int, default=1000)
+    parser.add_argument(
+        "--exponential-regression",
+        action="store_true",
+        help="compare the same nonzero-beta exponential model on both trees; fail for spectral errors above 1e-10",
+    )
     args = parser.parse_args()
     clean_tree = args.clean_tree.resolve()
     ide_tree = args.ide_tree.resolve()
+    if clean_tree == ide_tree:
+        parser.error("the reference and candidate must be separate CAMB builds")
     for tree in (clean_tree, ide_tree):
         if not (tree / "camb" / "camblib.so").exists():
             parser.error(f"{tree} has no built camb/camblib.so")
@@ -126,9 +138,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="ide-clean-parity-") as temp:
         ide_file = Path(temp) / "ide.npz"
         clean_file = Path(temp) / "clean.npz"
-        run_case(sys.executable, ide_tree, "ide", ide_file, args.lmax)
+        kind = "exponential" if args.exponential_regression else "ide"
+        run_case(sys.executable, ide_tree, kind, ide_file, args.lmax)
         with np.load(ide_file) as ide:
-            run_case(sys.executable, clean_tree, "clean", clean_file, args.lmax, float(ide["H0"]))
+            reference_kind = "exponential" if args.exponential_regression else "clean"
+            run_case(sys.executable, clean_tree, reference_kind, clean_file, args.lmax, float(ide["H0"]))
             with np.load(clean_file) as clean:
                 ide_module = Path(str(ide["camb_module"])).resolve()
                 clean_module = Path(str(clean["camb_module"])).resolve()
@@ -137,6 +151,10 @@ def main():
                 report = compare(ide, clean)
                 report.update(ide_module=str(ide_module), clean_module=str(clean_module), lmax=args.lmax)
                 print(json.dumps(report, indent=2, sort_keys=True))
+                if args.exponential_regression:
+                    spectral_errors = [v for k, v in report.items() if k.startswith(("lensed_", "unlensed_", "PP_"))]
+                    if not all(np.isfinite(v) and v <= 1e-10 for v in spectral_errors):
+                        raise SystemExit("The coupled exponential spectra changed relative to the reference build.")
 
 
 if __name__ == "__main__":

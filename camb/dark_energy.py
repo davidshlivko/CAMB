@@ -1,4 +1,5 @@
 from ctypes import POINTER, byref, c_bool, c_double, c_int
+from typing import ClassVar
 
 from .baseconfig import (
     AllocatableArrayDouble,
@@ -7,6 +8,7 @@ from .baseconfig import (
     F2003Class,
     f_pointer,
     fortran_class,
+    lib_import,
     np,
     numpy_1d,
 )
@@ -147,6 +149,90 @@ class DarkEnergyPPF(DarkEnergyEqnOfState):
     _fortran_class_module_ = "DarkEnergyPPF"
     _fortran_class_name_ = "TDarkEnergyPPF"
     _ini_name = "ppf"
+
+
+@fortran_class
+class IDEFluidPPF(DarkEnergyPPF):
+    r"""Interacting CDM and CPL dark energy with an interacting-PPF closure.
+
+    For `hd_rho_de`, :math:`Q_{\rm de}=\xi H_d\rho_{\rm de}` with
+    :math:`H_d^2=8\pi G(\rho_c+\rho_{\rm de})/3` and transfer parallel to
+    the CDM four-velocity. Positive xi transfers energy from CDM to DE.
+    Use today's H0 and omch2 as cosmological inputs.
+    """
+
+    _fortran_class_module_ = "DarkEnergyIDEFluidPPF"
+    _fortran_class_name_ = "TIDEFluidPPF"
+    _ini_name = "IDEFluidPPF"
+    _q_models: ClassVar[dict[str, int]] = {"hd_rho_de": 1}
+
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.w = -0.9
+        self.set_params(**kwargs)
+
+    @property
+    def xi(self):
+        value = c_double()
+        _fluid_get_xi(byref(self), byref(value))
+        return value.value
+
+    @xi.setter
+    def xi(self, value):
+        _fluid_set_xi(byref(self), byref(c_double(value)))
+
+    @property
+    def ide_q_model(self):
+        index = c_int()
+        _fluid_get_q_model(byref(self), byref(index))
+        return next(name for name, value in self._q_models.items() if value == index.value)
+
+    @ide_q_model.setter
+    def ide_q_model(self, name):
+        if name not in self._q_models:
+            raise CAMBValueError(f"Unknown ide_q_model {name!r}. Available choices: {', '.join(self._q_models)}")
+        _fluid_set_q_model(byref(self), byref(c_int(self._q_models[name])))
+
+    def set_params(self, w=None, wa=None, xi=None, ide_q_model=None, cs2=1.0):
+        """Update the CPL equation of state, coupling amplitude, and interaction law."""
+        w = self.w if w is None else w
+        wa = self.wa if wa is None else wa
+        xi = self.xi if xi is None else xi
+        if not np.all(np.isfinite([w, wa, xi])) or w + wa > 0:
+            raise CAMBValueError("IDEFluidPPF requires finite w, wa, xi and w + wa <= 0")
+        if xi != 0 and w == -1 and wa == 0:
+            raise CAMBValueError("IDEFluidPPF requires evolving or non-vacuum DE for nonzero xi")
+        if cs2 != 1:
+            raise CAMBValueError("IDEFluidPPF uses cs2=1 for the PPF transition scale")
+        if ide_q_model is not None:
+            self.ide_q_model = ide_q_model
+        self.w, self.wa, self.xi = w, wa, xi
+        return self
+
+    def set_w_a_table(self, a, w):
+        raise CAMBValueError("IDEFluidPPF uses the CPL equation of state")
+
+    def write_ini(self, state):
+        super().write_ini(state)
+        state.write_fields(self, names=("xi", "ide_q_model"))
+
+    def __getstate__(self):
+        return dict(super().__getstate__(), xi=self.xi, ide_q_model=self.ide_q_model)
+
+
+# These fields follow Fortran spline storage omitted from the ctypes parent layout.
+_fluid_get_xi = lib_import("DarkEnergyIDEFluidPPF", "", "GetXi")
+_fluid_set_xi = lib_import("DarkEnergyIDEFluidPPF", "", "SetXi")
+_fluid_get_q_model = lib_import("DarkEnergyIDEFluidPPF", "", "GetQModel")
+_fluid_set_q_model = lib_import("DarkEnergyIDEFluidPPF", "", "SetQModel")
+for _func, _arg in (
+    (_fluid_get_xi, c_double),
+    (_fluid_set_xi, c_double),
+    (_fluid_get_q_model, c_int),
+    (_fluid_set_q_model, c_int),
+):
+    _func.argtypes = [POINTER(IDEFluidPPF), POINTER(_arg)]
+    _func.restype = None
 
 
 @fortran_class

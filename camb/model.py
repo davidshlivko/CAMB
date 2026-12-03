@@ -23,7 +23,7 @@ from .baseconfig import (
     numpy_1d,
     numpy_1d_int,
 )
-from .dark_energy import DarkEnergyEqnOfState, DarkEnergyModel, IDEExponential
+from .dark_energy import DarkEnergyEqnOfState, DarkEnergyModel, IDEExponential, IDEFluidPPF
 from .initialpower import InitialPower, SplinedInitialPower
 from .nonlinear import NonLinearModel
 from .recombination import RecombinationModel
@@ -453,6 +453,11 @@ class CAMBparams(F2003Class):
         """
         return self.f_Validate() != 0
 
+    @property
+    def _has_coupled_cdm(self):
+        de = self.DarkEnergy
+        return isinstance(de, IDEExponential) or isinstance(de, IDEFluidPPF) and de.xi != 0
+
     def write_ini(self, ini_filename, validate=True):
         """
         Write the current parameters to a CAMB .ini file.
@@ -487,7 +492,7 @@ class CAMBparams(F2003Class):
         self.Accuracy.lSampleBoost = lSampleBoost
         self.Accuracy.AccuracyBoost = AccuracyBoost
         self.Accuracy.lAccuracyBoost = lAccuracyBoost
-        self.DoLateRadTruncation = DoLateRadTruncation and not isinstance(self.DarkEnergy, IDEExponential)
+        self.DoLateRadTruncation = DoLateRadTruncation and not self._has_coupled_cdm
         if min_l_logl_sampling:
             self.min_l_logl_sampling = min_l_logl_sampling
         return self
@@ -985,13 +990,14 @@ class CAMBparams(F2003Class):
 
     def set_dark_energy(
         self,
-        w=-1.0,
+        w=None,
         cs2=1.0,
         wa=0,
         use_tabulated_w=False,
         wde_a_array=None,
         wde_w_array=None,
         dark_energy_model="fluid",
+        **model_params,
     ):
         r"""
         Set dark energy parameters (use set_dark_energy_w_a to set w(a) from numerical table instead)
@@ -1003,14 +1009,17 @@ class CAMBparams(F2003Class):
         :param use_tabulated_w: whether use interpolated w
         :param wde_a_array: array of scale factors
         :param wde_w_array: array of w(a)
-        :param dark_energy_model: model to use ('fluid' or 'ppf'), default is 'fluid'
+        :param dark_energy_model: equation-of-state model name, e.g. 'fluid', 'ppf' or 'IDEFluidPPF'
+        :param model_params: model-specific parameters such as xi and ide_q_model for IDEFluidPPF
         :return: self
         """
 
         de = self.make_class_named(dark_energy_model, DarkEnergyEqnOfState)
-        de.set_params(
-            w=w, wa=wa, cs2=cs2, use_tabulated_w=use_tabulated_w, wde_a_array=wde_a_array, wde_w_array=wde_w_array
-        )
+        if use_tabulated_w or wde_a_array is not None or wde_w_array is not None:
+            if isinstance(de, IDEFluidPPF):
+                raise CAMBValueError("IDEFluidPPF uses the CPL equation of state")
+            model_params.update(use_tabulated_w=use_tabulated_w, wde_a_array=wde_a_array, wde_w_array=wde_w_array)
+        de.set_params(w=de.w if w is None else w, wa=wa, cs2=cs2, **model_params)
         self.DarkEnergy = de
         return self
 
@@ -1174,9 +1183,9 @@ class CAMBparams(F2003Class):
                           preserves current setting
         :return: self
         """
-        if isinstance(self.DarkEnergy, IDEExponential):
+        if self._has_coupled_cdm:
             if nonlinear:
-                raise CAMBError("IDEExponential does not support nonlinear CMB lensing")
+                raise CAMBError(f"{type(self.DarkEnergy).__name__} does not support nonlinear CMB lensing")
             nonlinear = False
         self.lens_output_margin = lens_output_margin
         if self.DoLensing:

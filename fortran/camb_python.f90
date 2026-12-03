@@ -702,7 +702,7 @@
     type(RungeKuttaDP45Settings) :: rk_settings
     real(dl) w(EV%nvar, 9), y(EV%nvar), cs2, opacity
     real(dl) yprime(EV%nvar), ddelta, delta, adotoa, growth, a, grhoc_weight
-    real(dl) phi_background, phidot_background
+    real(dl) phi_background, phidot_background, grhov_t, cdm_loss_rate
     real(dl), target :: sources(nsources), custom_sources(ncustomsources)
     real, target :: Arr(Transfer_max)
     procedure(state_function) :: dtauda
@@ -741,6 +741,10 @@
             call Data%CP%DarkEnergy%ScalarBackgroundAtA(a, phi_background, phidot_background, adotoa)
             ddelta = ddelta - Data%CP%DarkEnergy%CouplingBeta()*phidot_background &
                 *grhoc_weight/(Data%grhob + grhoc_weight)*(y(ix_clxc) - delta)
+        else if (associated(EV%ide_fluid)) then
+            call EV%ide_fluid%BackgroundDensityAndPressure(Data%grhov, a, grhov_t)
+            cdm_loss_rate = EV%ide_fluid%CDMLossRate(grhoc_weight/a, grhov_t)
+            ddelta = ddelta - cdm_loss_rate*grhoc_weight/(Data%grhob + grhoc_weight)*(y(ix_clxc) - delta)
         end if
         growth = ddelta/delta/adotoa
         outputs(Transfer_max + 3, j, EV%q_ix) = adotoa ! hubble

@@ -30,6 +30,7 @@
     use results
     use MassiveNu
     use DarkEnergyInterface
+    use DarkEnergyIDEFluidPPF, only: TIDEFluidPPF
     use RungeKuttaDP45Module, only: RungeKuttaDP45Settings
     use Transfer
     implicit none
@@ -68,7 +69,8 @@
         real(dl) q, q2
         real(dl) k_buf, k2_buf ! set in initial
         logical :: is_cosmological_constant
-        logical :: is_ide = .false.
+        logical :: is_ide = .false. ! Exponential model with moving CDM and a scalar field
+        type(TIDEFluidPPF), pointer :: ide_fluid => null()
         real(dl) :: diagnostic_z = 0._dl
         real(dl) :: diagnostic_dgq = 0._dl
         real(dl) :: diagnostic_dgrho = 0._dl
@@ -934,6 +936,11 @@
     EV%high_ktau_neutrino_approx = .false.
     if (CP%WantScalars) then
         EV%is_ide = CP%DarkEnergy%InitialScaleFactor() > 0._dl
+        nullify(EV%ide_fluid)
+        select type (de => CP%DarkEnergy)
+        type is (TIDEFluidPPF)
+            if (de%HasCoupledCDM()) EV%ide_fluid => de
+        end select
         EV%TightCoupling = .true.
         EV%no_phot_multpoles = .false.
         EV%no_nu_multpoles = .false.
@@ -1031,7 +1038,7 @@
         EV%poltruncfac = real(EV%lmaxgpol, dl)/max(1, (EV%lmaxgpol - 2))
         EV%MaxlNeeded = max(EV%lmaxg, EV%lmaxnr, EV%lmaxgpol, EV%lmaxnu)
         if (EV%MaxlNeeded > max_l_evolve) then
-            if (EV%is_ide) then
+            if (EV%is_ide .or. associated(EV%ide_fluid)) then
                 call GlobalError('IDE scalar hierarchy exceeds max_l_evolve; reduce lAccuracyBoost', &
                     error_unsupported_params)
                 EV%nvar = 0
@@ -1375,11 +1382,13 @@
 
     end subroutine Nu_Intvsq
 
-    subroutine MassiveNuVars(EV, y, a, grho, gpres, dgrho, dgq, wnu_arr)
+    subroutine MassiveNuVars(EV, y, a, grho, gpres, dgrho, dgq, wnu_arr, stresses)
     implicit none
     type(EvolutionVars), intent(in) :: EV
     real(dl) :: y(EV%nvar), a, grho, gpres, dgrho, dgq
     real(dl), intent(out), optional :: wnu_arr(max_nu)
+    ! Optional kappa*a^2 times delta p, anisotropic stress, and d p / d ln a.
+    real(dl), intent(out), optional :: stresses(3)
     ! grho = a^2 kappa rho
     ! gpres = a^2 kappa p
     ! dgrho = a^2 kappa \delta\rho
@@ -1388,18 +1397,33 @@
     integer nu_i
     real(dl) grhormass_t, rhonu, qnu, clxnu, grhonu_t, gpnu_t, pnu
 
+    real(dl) :: dpnu, pinu, dp_dlnam
+
+    if (present(stresses)) stresses = 0._dl
     do nu_i = 1, CP%Nu_mass_eigenstates
         grhormass_t = State%grhormass(nu_i)/a**2
 
         ! Get density and pressure as ratio to massless neutrinos.
-        call ThermalNuBackground%rho_P(a*State%nu_masses(nu_i), rhonu, pnu)
+        if (present(stresses)) then
+            call ThermalNuBackground%rho_P(a*State%nu_masses(nu_i), rhonu, pnu, dp_dlnam)
+        else
+            call ThermalNuBackground%rho_P(a*State%nu_masses(nu_i), rhonu, pnu)
+        end if
 
         if (EV%MassiveNuApprox(nu_i)) then
             clxnu = y(EV%nu_ix(nu_i))
             qnu = y(EV%nu_ix(nu_i) + 2)
+            if (present(stresses)) then
+                dpnu = y(EV%nu_ix(nu_i) + 1)*rhonu
+                pinu = y(EV%nu_ix(nu_i) + 3)*rhonu
+            end if
         else
             ! Integrate over q
-            call Nu_Integrate_L01(EV, y, a, nu_i, clxnu, qnu)
+            if (present(stresses)) then
+                call Nu_Integrate_L012(EV, y, a, nu_i, clxnu, qnu, dpnu, pinu)
+            else
+                call Nu_Integrate_L01(EV, y, a, nu_i, clxnu, qnu)
+            end if
             ! clxnu_here = rhonu*clxnu, qnu_here = qnu*rhonu
             qnu = qnu/rhonu
             clxnu = clxnu/rhonu
@@ -1413,6 +1437,7 @@
         dgrho = dgrho + grhonu_t*clxnu
         dgq = dgq + grhonu_t*qnu
 
+        if (present(stresses)) stresses = stresses + grhormass_t*[dpnu, pinu, dp_dlnam - 4*pnu]
         if (present(wnu_arr)) then
             wnu_arr(nu_i) = pnu/rhonu
         end if
@@ -1979,9 +2004,9 @@
     grhonu = rhomass + State%grhornomass
 
     grhoc_early = State%grhoc
-    if (EV%is_ide) then
+    if (EV%is_ide .or. associated(EV%ide_fluid)) then
         a_init = CP%DarkEnergy%InitialScaleFactor()
-        grhoc_early = CP%DarkEnergy%CDMGrhoa4(a_init, State%grhoc)/a_init
+        grhoc_early = CP%DarkEnergy%EarlyCDMGrhoa3(State%grhoc)
         if (CP%Scalar_initial_condition /= initial_adiabatic) then
             call GlobalError('IDE scalar evolution requires adiabatic initial conditions', error_unsupported_params)
             return
@@ -1992,7 +2017,7 @@
     Rv = grhonu/(grhonu + State%grhog)
 
     Rg = 1 - Rv
-    if (EV%is_ide) then
+    if (EV%is_ide .or. associated(EV%ide_fluid)) then
         Rc = grhoc_early/(grhoc_early + State%grhob)
     else
         Rc = CP%omch2/(CP%omch2 + CP%ombh2)
@@ -2327,6 +2352,8 @@
     real(dl) gpres_noDE ! Pressure with matter and radiation, no dark energy
     real(dl) qgdot, qrdot, pigdot, pirdot, vbdot, dgrho, adotoa
     real(dl) a, a2, z, clxc, clxb, vb, vc, clxg, qg, pig, clxr, qr, pir
+    real(dl) :: nu_stresses(3), delta_pT, pTprime, ide_cdm_source, ide_weyl_correction
+    real(dl) :: tight_pi_coeff
     real(dl) coupling_beta, scalar_phi, scalar_phidot
     real(dl) E2, dopacity
     integer l, i, ind, ind2, off_ix, ix
@@ -2372,7 +2399,7 @@
 
     grhob_t = State%grhob/a
     grhoc_t = State%grhoc/a
-    if (EV%is_ide) grhoc_t = State%CP%DarkEnergy%CDMGrhoa4(a, State%grhoc)/a2
+    if (EV%is_ide .or. associated(EV%ide_fluid)) grhoc_t = State%CP%DarkEnergy%CDMGrhoa4(a, State%grhoc)/a2
     grhor_t = State%grhornomass/a2
     grhog_t = State%grhog/a2
 
@@ -2390,10 +2417,15 @@
     dgq = grhob_t*vb + grhoc_t*vc
 
     gpres_nu = 0
+    nu_stresses = 0
     grhonu_t = 0
 
     if (State%CP%Num_Nu_massive > 0) then
-        call MassiveNuVars(EV, ay, a, grhonu_t, gpres_nu, dgrho_matter, dgq, wnu_arr)
+        if (associated(EV%ide_fluid)) then
+            call MassiveNuVars(EV, ay, a, grhonu_t, gpres_nu, dgrho_matter, dgq, wnu_arr, nu_stresses)
+        else
+            call MassiveNuVars(EV, ay, a, grhonu_t, gpres_nu, dgrho_matter, dgq, wnu_arr)
+        end if
     end if
 
     grho_matter = grhonu_t + grhob_t + grhoc_t
@@ -2453,10 +2485,41 @@
     photbar = grhog_t/grhob_t
     pb43 = 4._dl/3*photbar
 
+    ! Baryon pressure perturbation (also enters the coupled PPF source).
+    if (EV%evolve_baryon_cs) then
+        if (a > State%CP%Recomb%min_a_evolve_Tm) then
+            Tmat = State%CP%Recomb%T_m(a)
+        else
+            Tmat = State%CP%TCMB/a
+        end if
+        if (EV%evolve_TM) then
+            Delta_TM = ay(EV%Tg_ix)
+        else
+            Delta_TM = clxg/4
+        end if
+        delta_p_b = barssc0*(1._dl - 0.75d0*State%CP%Yhe + (1._dl - State%CP%Yhe)*opacity*a2/State%akthom) &
+            *Tmat*(clxb + Delta_TM)
+    else
+        Delta_TM = clxg/4
+        delta_p_b = cs2*clxb
+    end if
+
     if (.not. EV%is_cosmological_constant) then
-        call State%CP%DarkEnergy%PerturbedStressEnergy(dgrho_de, dgq_de, &
-            a, dgq, dgrho, grho, grhov_t, w_dark_energy_t, gpres_noDE, etak, &
-            adotoa, k, EV%Kf(1), ay, ayprime, EV%w_ix)
+        if (associated(EV%ide_fluid)) then
+            delta_pT = (grhog_t*clxg + grhor_t*clxr)/3 + grhob_t*delta_p_b + nu_stresses(1)
+            pTprime = adotoa*(-4*(grhog_t + grhor_t)/3 + nu_stresses(3))
+            ! Before decoupling the photon quadrupole depends on the metric shear, reconstructed inside PPF.
+            tight_pi_coeff = 0._dl
+            if (EV%TightCoupling) tight_pi_coeff = grhog_t*32._dl/45/opacity*k
+            dgpi = grhog_t*pig + grhor_t*pir + nu_stresses(2)
+            call EV%ide_fluid%CoupledStressEnergy(dgrho_de, dgq_de, ide_cdm_source, ide_weyl_correction, &
+                a, dgq, dgrho, grho, grhov_t, grhoc_t, w_dark_energy_t, gpres_noDE, etak, adotoa, k, EV%Kf(1), &
+                ay, ayprime, EV%w_ix, clxc, delta_pT, pTprime, dgpi, tight_pi_coeff, vb)
+        else
+            call State%CP%DarkEnergy%PerturbedStressEnergy(dgrho_de, dgq_de, &
+                a, dgq, dgrho, grho, grhov_t, w_dark_energy_t, gpres_noDE, etak, &
+                adotoa, k, EV%Kf(1), ay, ayprime, EV%w_ix)
+        end if
         dgrho = dgrho + dgrho_de
         dgq = dgq + dgq_de
     end if
@@ -2492,6 +2555,8 @@
             - coupling_beta*k*ay(EV%w_ix)
         ayprime(EV%w_ix + 1) = ayprime(EV%w_ix + 1) &
             + State%CP%DarkEnergy%CoupledFieldSource(a, grhoc_t, clxc)
+    else if (associated(EV%ide_fluid)) then
+        clxcdot = clxcdot + ide_cdm_source
     end if
     ayprime(ix_clxc) = clxcdot
 
@@ -2500,25 +2565,6 @@
     ayprime(ix_clxb) = clxbdot
     ! Photon equation of motion
     clxgdot = -k*(4._dl/3._dl*z + qg)
-
-    ! Sources
-    if (EV%evolve_baryon_cs) then
-        if (a > State%CP%Recomb%min_a_evolve_Tm) then
-            Tmat = State%CP%Recomb%T_m(a)
-        else
-            Tmat = State%CP%TCMB/a
-        end if
-        if (EV%evolve_TM) then
-            Delta_TM = ay(EV%Tg_ix)
-        else
-            Delta_TM = clxg/4
-        end if
-        delta_p_b = barssc0*(1._dl - 0.75d0*State%CP%Yhe + (1._dl - State%CP%Yhe)*opacity*a2/State%akthom) &
-            *Tmat*(clxb + Delta_TM)
-    else
-        Delta_TM = clxg/4
-        delta_p_b = cs2*clxb
-    end if
 
     if (State%CP%Evolve_delta_xe) then
         if (EV%saha) then
@@ -2880,6 +2926,7 @@
             State%CP%DarkEnergy%diff_rhopi_Add_Term(dgrho_de, dgq_de, grho, &
             gpres, w_dark_energy_t, State%grhok, adotoa, &
             EV%Kf(1), k, grhov_t, z, k2, ayprime, ay, EV%w_ix)
+        if (associated(EV%ide_fluid)) diff_rhopi = diff_rhopi + ide_weyl_correction
         phi = -((dgrho + 3*dgq*adotoa/k)/EV%Kf(1) + dgpi)/(2*k2)
 
         if (associated(EV%OutputTransfer)) then

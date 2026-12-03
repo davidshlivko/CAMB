@@ -177,11 +177,12 @@
 
     end subroutine TNuPerturbations_init
 
-    pure subroutine ThermalNuBackground_rho_P(this, am, rhonu, pnu)
+    pure subroutine ThermalNuBackground_rho_P(this, am, rhonu, pnu, dp_dlnam)
     class(TThermalNuBackground), intent(in) :: this
     real(dl), intent(in) :: am
     real(dl), intent(out) :: rhonu, pnu
-    real(dl) am2, am4, z, rfit, pfit
+    real(dl), intent(out), optional :: dp_dlnam ! derivative of P in massless-neutrino units
+    real(dl) am2, am4, z, rfit, pfit, dpfit_dz, dz_dlnam
     !  Compute massive neutrino density and pressure in units of the mean
     !  density of one eigenstate of massless neutrinos. Use series solutions or
     !  direct smooth fits.
@@ -191,11 +192,13 @@
         am4 = am2**2
         rhonu = 1._dl + const2*am2 + am4*(nu_low_rho_c(0) + am2*nu_low_rho_c(1))
         pnu = (1._dl - const2*am2)/3._dl + am4*(nu_low_p_c(0) + am2*nu_low_p_c(1))
+        if (present(dp_dlnam)) dp_dlnam = -2*const2*am2/3 + am4*(4*nu_low_p_c(0) + 6*am2*nu_low_p_c(1))
         return
     else if (am >= nu_rhop_am_max) then
         ! Simple series solution (expanded in 1/(a*m))
         rhonu = 3/(2*fermi_dirac_const)*(zeta3*am + ((15*zeta5)/2 - 945._dl/16*zeta7/am**2)/am)
         pnu = 900._dl/120._dl/fermi_dirac_const*(zeta5 - 63._dl/4*zeta7/am**2)/am
+        if (present(dp_dlnam)) dp_dlnam = 900._dl/120._dl/fermi_dirac_const*(-zeta5 + 189._dl/4*zeta7/am**2)/am
         return
     end if
 
@@ -210,6 +213,12 @@
 
     rhonu = (1._dl + nu_fit_rho_scale*am)*rfit
     pnu = pfit/(1._dl + nu_fit_p_denom_scale*am)
+    if (present(dp_dlnam)) then
+        dpfit_dz = (((((6*nu_fit_p_c(6)*z + 5*nu_fit_p_c(5))*z + 4*nu_fit_p_c(4))*z &
+            + 3*nu_fit_p_c(3))*z + 2*nu_fit_p_c(2))*z + nu_fit_p_c(1))
+        dz_dlnam = nu_rhop_fit_inv_zmax*2*nu_rhop_fit_c*am/(am + nu_rhop_fit_c)**2
+        dp_dlnam = (dpfit_dz*dz_dlnam - nu_fit_p_denom_scale*am*pnu)/(1._dl + nu_fit_p_denom_scale*am)
+    end if
 
     end subroutine ThermalNuBackground_rho_P
 

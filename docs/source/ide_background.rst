@@ -1,6 +1,61 @@
 Interacting dark energy
 =======================
 
+Coupled fluid with interacting PPF
+----------------------------------
+
+Select ``IDEFluidPPF`` to evolve cold dark matter and a CPL fluid with
+interacting PPF perturbations. The ``hd_rho_de`` interaction transfers
+energy from CDM to dark energy for positive ``xi``. Its local rate is
+
+.. math::
+
+   Q_{\rm de}^{\mu} = \xi H_d \rho_{\rm de} u_c^\mu,\qquad
+   H_d^2 = \frac{8\pi G}{3}(\rho_c+\rho_{\rm de}).
+
+Use present-day ``H0`` and ``omch2``. The expansion rate in the Friedmann
+equation includes all species. The densities in the transfer law include
+only CDM and DE. The default equation of state is :math:`w_0=-0.9,\ w_a=0`.
+A CPL history may cross :math:`-1`. At nonzero coupling, choosing
+:math:`w_0=-1,\ w_a=0` would specify an interacting vacuum, which is
+incompatible with this geodesic-CDM density-dependent transfer.
+
+.. code-block:: python
+
+   import camb
+
+   pars = camb.set_params(
+       dark_energy_model="IDEFluidPPF", ide_q_model="hd_rho_de",
+       xi=0.05, w=-0.9, wa=0, H0=67.0, ombh2=0.02237, omch2=0.12,
+       As=2.1e-9, ns=0.965, tau=0.054, lmax=1500, nonlinear=False,
+   )
+   results = camb.get_results(pars)
+
+Use the same model and interaction names in a CAMB ini file or in the CAMB
+theory's ``extra_args`` in Cobaya. The numerical parameters
+``xi``, ``w``, and ``wa`` can be sampled independently. For finite coupling
+use flat geometry, RECFAST, adiabatic scalar modes, and linear matter power
+and lensing. With ``xi=0`` the model reduces to CAMB's ordinary CPL PPF.
+
+In CDM-comoving synchronous gauge, define :math:`f_i=\rho_i/(\rho_c+\rho_{\rm de})`.
+The local density law gives
+
+.. math::
+
+   \delta Q_{\rm de} = \bar Q_{\rm de}
+   \left[(1+\tfrac12 f_{\rm de})\delta_{\rm de}+\tfrac12 f_c\delta_c\right],
+   \qquad
+   \delta_c'=-\tfrac12 h'+
+   \frac{a}{\bar\rho_c}(\bar Q_{\rm de}\delta_c-\delta Q_{\rm de}).
+
+For smooth DE in CDM domination the transfer term approaches
+:math:`+a\bar Q_{\rm de}\delta_c/(2\bar\rho_c)`. The same transfer derivatives
+enter the PPF source with :math:`c_\Gamma=0.4` and :math:`f_\zeta=0`.
+The closure follows `Li & Zhang (2023) <https://arxiv.org/abs/2306.01593>`_.
+
+Exponential scalar field
+------------------------
+
 ``IDEExponential`` evolves a dimensionless scalar field
 :math:`\varphi=\phi/M_{\rm Pl}` with
 :math:`V(\varphi)=V_0e^{-\lambda\varphi}`. The mass of every CDM particle

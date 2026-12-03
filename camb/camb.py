@@ -72,8 +72,8 @@ def get_bispectrum(params, bispectrum_params=None, output_root=""):
     """
     if isinstance(params, dict):
         params = set_params(**params)
-    if isinstance(params.DarkEnergy, IDEExponential):
-        raise CAMBError("IDEExponential CMB bispectra are not validated")
+    if params._has_coupled_cdm:
+        raise CAMBError(f"{type(params.DarkEnergy).__name__} CMB bispectra are not validated")
     from .bispectrum import get_bispectrum as _get_bispectrum
 
     return _get_bispectrum(params, bispectrum_params, output_root=output_root, _debug_params=_debug_params)
@@ -272,9 +272,9 @@ def set_params(cp=None, verbose=False, **params):
                 setattr(obj, par, params[k])
             else:
                 raise CAMBUnknownArgumentError(f"Unrecognized parameter: {k}")
-    if ide:
+    if cp._has_coupled_cdm:
         if cp.NonLinear != model.NonLinear_none:
-            raise CAMBError("IDEExponential requires NonLinear_none")
+            raise CAMBError(f"{type(cp.DarkEnergy).__name__} requires NonLinear_none")
         cp.DoLateRadTruncation = False
     return cp
 
@@ -316,6 +316,7 @@ def get_valid_numerical_params(transfer_only=False, **class_names):
         if not f.startswith("_") and tp == ctypes.c_double:
             params.add(f)
     excluded = {
+        "ide_q_model",
         "max_eta_k_tensor",
         "max_eta_k",
         "neutrino_hierarchy",

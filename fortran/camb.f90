@@ -368,6 +368,7 @@
     use SPkNonLinear, only: TSPkNonLinear
     use DarkEnergyFluid
     use DarkEnergyPPF
+    use DarkEnergyIDEFluidPPF, only: TIDEFluidPPF
     use Quintessence
     use results
 #ifdef COSMOREC
@@ -556,6 +557,8 @@
         allocate(TDarkEnergyFluid :: P%DarkEnergy)
     else if (DarkEneryModel == 'PPF') then
         allocate(TDarkEnergyPPF :: P%DarkEnergy)
+    else if (DarkEneryModel == 'IDEFLUIDPPF') then
+        allocate(TIDEFluidPPF :: P%DarkEnergy)
     else if (DarkEneryModel == 'AXIONEFFECTIVEFLUID') then
         allocate(TAxionEffectiveFluid :: P%DarkEnergy)
     else if (DarkEneryModel == 'EARLYQUINTESSENCE') then
@@ -567,6 +570,10 @@
     call P%DarkEnergy%ReadParams(Ini)
 
     RecombinationModel = UpperCase(Ini%Read_String_Default('recombination_model', 'Recfast'))
+    if (P%DarkEnergy%HasCoupledCDM() .and. RecombinationModel /= 'RECFAST') then
+        ErrMsg = 'Coupled CDM thermal evolution requires RECFAST'
+        return
+    end if
     if (RecombinationModel == 'COSMOREC') then
 #ifdef COSMOREC
         deallocate(P%Recomb)
