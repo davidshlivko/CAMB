@@ -9,19 +9,19 @@ import numpy as np
 
 @unittest.skipUnless(importlib.util.find_spec("cobaya"), "Cobaya not installed")
 class IDEQCobayaTest(unittest.TestCase):
-    def test_yaml_fixed_and_sampled_sound_speed(self):
+    def test_yaml_law_closure_and_sound_speed(self):
         from cobaya.model import get_model
         from cobaya.yaml import yaml_load
 
-        def model_info(sound_speed_setting, sound_speed_param):
+        def model_info(sound_speed_setting, sound_speed_param, law="hd_rho_de", closure="fluid", w=-0.85, xi=0.04):
             yaml = f"""
                 theory:
                   camb:
                     stop_at_error: true
                     extra_args:
                       dark_energy_model: IDEQ
-                      ide_q_model: hd_rho_de
-                      ide_perturbations: fluid
+                      ide_q_model: {law}
+                      ide_perturbations: {closure}
                       {sound_speed_setting}
                       lens_potential_accuracy: 0
                 likelihood:
@@ -30,8 +30,8 @@ class IDEQCobayaTest(unittest.TestCase):
                       Cl: {{tt: 100}}
                       Hubble: {{z: [0.5, 1]}}
                 params:
-                  xi: 0.04
-                  w: -0.85
+                  xi: {xi}
+                  w: {w}
                   wa: 0
                   H0: 67
                   ombh2: 0.02237
@@ -63,3 +63,13 @@ class IDEQCobayaTest(unittest.TestCase):
         np.testing.assert_allclose(h_low, h_high, rtol=1e-10, atol=0)
         np.testing.assert_allclose(tt_fixed, tt_low, rtol=1e-8, atol=0)
         self.assertGreater(np.max(np.abs(tt_low / tt_high - 1)), 1e-4)
+
+        for law in ("h_rho_de", "h_rho_c", "hd_rho_c"):
+            with self.subTest(law=law):
+                outputs = {}
+                for closure, cs2 in [("ppf", 1), ("fluid", 0.1)]:
+                    info = model_info(f"cs2: {cs2}", "", law=law, closure=closure, w=-1.2, xi=-0.04)
+                    with get_model(info) as model:
+                        outputs[closure] = evaluate(model, {})
+                np.testing.assert_allclose(outputs["ppf"][0], outputs["fluid"][0], rtol=1e-10, atol=0)
+                self.assertGreater(np.max(np.abs(outputs["ppf"][1] / outputs["fluid"][1] - 1)), 1e-5)

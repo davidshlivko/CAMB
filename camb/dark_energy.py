@@ -155,16 +155,16 @@ class DarkEnergyPPF(DarkEnergyEqnOfState):
 class IDEQ(DarkEnergyEqnOfState):
     r"""Interacting CDM and CPL dark energy with PPF or rest-frame fluid perturbations.
 
-    For `hd_rho_de`, :math:`Q_{\rm de}=\xi H_d\rho_{\rm de}` with
-    :math:`H_d^2=8\pi G(\rho_c+\rho_{\rm de})/3` and transfer parallel to
-    the CDM four-velocity. Positive xi transfers energy from CDM to DE.
+    The transfer follows the CDM four-velocity, with positive Q transferring energy to DE.
+    The `h_` laws use the full Hubble rate, homogeneous in CDM-comoving synchronous gauge.
+    The `hd_` laws use :math:`H_d^2=8\pi G(\rho_c+\rho_{\rm de})/3` and perturb both densities.
     Use today's H0 and omch2 as cosmological inputs.
     """
 
     _fortran_class_module_ = "DarkEnergyIDEQ"
     _fortran_class_name_ = "TIDEQ"
     _ini_name = "IDEQ"
-    _q_models: ClassVar[dict[str, int]] = {"hd_rho_de": 1}
+    _q_models: ClassVar[dict[str, int]] = {"hd_rho_de": 1, "h_rho_de": 2, "h_rho_c": 3, "hd_rho_c": 4}
     _closures: ClassVar[dict[str, int]] = {"ppf": 1, "fluid": 2}
 
     def __init__(self, **kwargs):
@@ -213,6 +213,7 @@ class IDEQ(DarkEnergyEqnOfState):
     def set_params(self, w=None, wa=None, xi=None, ide_q_model=None, ide_perturbations=None, cs2=None):
         """Update the equation of state, interaction, and perturbation closure.
 
+        :param ide_q_model: "hd_rho_de" (default), "h_rho_de", "h_rho_c", or "hd_rho_c"
         :param ide_perturbations: "ppf" (default) or "fluid"
         :param cs2: DE rest-frame sound speed squared for fluid perturbations (default 1)
         """

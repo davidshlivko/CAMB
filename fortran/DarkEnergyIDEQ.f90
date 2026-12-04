@@ -8,18 +8,22 @@
     use DarkEnergyPPF, only: TDarkEnergyPPF
     use results, only: CAMBdata
     use MassiveNu, only: ThermalNuBackground
-    use RungeKuttaDP45Module, only: RungeKuttaDP45Settings, TClassRungeKuttaDP45
+    use RungeKuttaDP45Module, only: RK45ErrorRelativeFloor, RungeKuttaDP45Settings, TClassRungeKuttaDP45
     use, intrinsic :: ieee_arithmetic, only: ieee_is_finite
     implicit none
     private
 
-    integer, parameter :: hd_rho_de = 1, ppf_perturbations = 1, fluid_perturbations = 2, n_history = 2049
+    integer, parameter, public :: hd_rho_de = 1, h_rho_de = 2, h_rho_c = 3, hd_rho_c = 4
+    character(len=10), parameter :: q_model_names(4) = &
+        [character(len=10) :: 'hd_rho_de', 'h_rho_de', 'h_rho_c', 'hd_rho_c']
+    integer, parameter :: ppf_perturbations = 1, fluid_perturbations = 2, n_history = 2049
     real(dl), parameter :: log_a_min = log(1.e-12_dl), dlog_a = -log_a_min/(n_history - 1)
 
     type, extends(TDarkEnergyPPF) :: TIDEQ
         real(dl) :: xi = 0._dl
         integer :: q_model = hd_rho_de
         integer :: perturbations = ppf_perturbations
+        real(dl) :: crossing_a = 0._dl
         type(TDarkEnergyFluid), private :: uncoupled_fluid
         real(dl), private :: grhoc0, grhode0, grhor0, grhob0, grhok0
         real(dl), allocatable, private :: nu_grho(:), nu_mass(:), history(:, :), slopes(:, :)
@@ -27,6 +31,8 @@
     procedure :: ReadParams => FluidReadParams
     procedure :: Init => FluidInit
     procedure :: HasCoupledCDM => FluidHasCoupledCDM
+    procedure :: UsesExactEarlyExpansion => IDEQUsesExactEarlyExpansion
+    procedure :: DECrossingFrom
     procedure :: CDMGrhoa4 => FluidCDMGrhoa4
     procedure :: ExpansionLogSlope => FluidExpansionLogSlope
     procedure :: BackgroundDensityAndPressure => FluidBackgroundDensityAndPressure
@@ -36,7 +42,8 @@
     procedure :: PerturbationEvolve => UncoupledEvolve
     procedure :: diff_rhopi_Add_Term => IDEQDiffRhopi
     procedure :: FluidInitial
-    procedure, nopass :: FluidStressEnergy
+    procedure :: CheckPerturbationRange
+    procedure :: FluidStressEnergy
     procedure :: FluidDerivatives
     procedure :: CoupledStressEnergy
     procedure :: CDMLossRate
@@ -44,7 +51,7 @@
     procedure, nopass :: SelfPointer => TIDEQ_SelfPointer
     end type
 
-    public :: TIDEQ, SetXi, GetXi, SetQModel, GetQModel, EvaluateTransferLaw, LinearTransfer
+    public :: TIDEQ, SetXi, GetXi, SetQModel, GetQModel, EvaluateTransferLaw, EvaluateTransfer, LinearTransfer
     public :: SetPerturbations, GetPerturbations
     procedure(TClassRungeKuttaDP45) :: RungeKuttaDP45
 
@@ -112,17 +119,35 @@
     FluidHasCoupledCDM = this%xi /= 0._dl
     end function
 
+    logical function IDEQUsesExactEarlyExpansion(this)
+    class(TIDEQ), intent(in) :: this
+    ! For Q proportional to H*rho_c, a^3*rho_c varies as a^(-xi) even during radiation domination.
+    IDEQUsesExactEarlyExpansion = this%xi /= 0._dl .and. this%q_model == h_rho_c
+    end function
+
+    pure logical function HasCDMDensityWeight(this)
+    class(TIDEQ), intent(in) :: this
+    HasCDMDensityWeight = this%q_model == h_rho_c .or. this%q_model == hd_rho_c
+    end function
+
     subroutine FluidReadParams(this, Ini)
     use IniObjects
     class(TIDEQ) :: this
     class(TIniFile), intent(in) :: Ini
+    character(:), allocatable :: law
+    integer :: i
 
     this%w_lam = Ini%Read_Double('w', -0.9_dl)
     this%wa = Ini%Read_Double('wa', 0._dl)
     this%cs2_lam = Ini%Read_Double('cs2_lam', 1._dl)
     this%xi = Ini%Read_Double('xi', 0._dl)
     this%use_tabulated_w = Ini%Read_Logical('use_tabulated_w', .false.)
-    if (Ini%Read_String_Default('ide_q_model', 'hd_rho_de') /= 'hd_rho_de') then
+    law = Ini%Read_String_Default('ide_q_model', 'hd_rho_de')
+    do i = 1, size(q_model_names)
+        if (law == q_model_names(i)) exit
+    end do
+    this%q_model = i
+    if (i > size(q_model_names)) then
         call GlobalError('IDEQ: unknown ide_q_model', error_darkenergy)
     end if
     select case (Ini%Read_String_Default('ide_perturbations', 'ppf'))
@@ -144,14 +169,15 @@
 
     if (allocated(this%history)) deallocate(this%history, this%slopes)
     if (allocated(this%nu_grho)) deallocate(this%nu_grho, this%nu_mass)
-    if (.not. all(ieee_is_finite([this%w_lam, this%wa, this%xi])) .or. this%q_model /= hd_rho_de .or. &
+    this%crossing_a = 0._dl
+    if (.not. all(ieee_is_finite([this%w_lam, this%wa, this%xi])) .or. &
+        this%q_model < 1 .or. this%q_model > size(q_model_names) .or. &
         this%use_tabulated_w .or. this%no_perturbations .or. this%w_lam + this%wa > 0._dl) then
-        call GlobalError('IDEQ requires finite CPL inputs, w0+wa <= 0, and hd_rho_de', error_darkenergy)
+        call GlobalError('IDEQ requires finite CPL inputs, w0+wa <= 0, and a supported ide_q_model', error_darkenergy)
         return
     end if
     if (this%xi /= 0._dl .and. this%w_lam == -1._dl .and. this%wa == 0._dl) then
-        call GlobalError('IDEQ: a geodesic interacting vacuum is incompatible with this local Q', &
-            error_darkenergy)
+        call GlobalError('IDEQ requires evolving or non-vacuum dark energy when xi is nonzero', error_darkenergy)
         return
     end if
     select case (this%perturbations)
@@ -207,16 +233,19 @@
         return
     end if
 
-    ! y = log(a^3 rho_i/rho_i0), with i = CDM,DE. Evolve backward from the measured present densities.
+    ! Evolve backward from present densities. DE-weighted laws preserve the sign of DE, so store its
+    ! logarithm there. A CDM-weighted coupling can drive DE through zero and requires a signed a^3*rho_de.
     allocate(this%history(2, n_history), this%slopes(2, n_history))
     loga = 0._dl
     y = 0._dl
+    if (HasCDMDensityWeight(this)) y(2) = 1._dl
     ind = 1
     settings%reuse_first_derivative = .true.
     do i = n_history, 1, -1
         this%history(:, i) = y
         call FluidEvolution(this, 2, loga, y, this%slopes(:, i))
-        if (global_error_flag /= 0 .or. i == 1) return
+        if (global_error_flag /= 0) return
+        if (i == 1) exit
         target = (i - 1 - n_history)*dlog_a
         call RungeKuttaDP45(this, 2, FluidEvolution, loga, y, target, 1.e-10_dl, ind, settings, 2, work)
         if (ind < 0 .or. global_error_flag /= 0) then
@@ -224,6 +253,7 @@
             return
         end if
     end do
+    if (HasCDMDensityWeight(this)) call FindDECrossing(this)
     end subroutine
 
     subroutine ExpansionTerms(this, a, non_dark4, non_dark_enthalpy4)
@@ -248,24 +278,64 @@
     integer, intent(in) :: num
     real(dl), intent(in) :: loga, y(num)
     real(dl), intent(out) :: yprime(num)
-    real(dl) :: a, c3, de3, other4, enthalpy4, dark4, frequency, power_c, power_de, transfer
+    real(dl) :: a, c3, de3, other4, enthalpy4, dark4, frequency, transfer, w
 
     yprime = 0._dl
     if (global_error_flag /= 0) return
     a = exp(loga)
     c3 = this%grhoc0*exp(y(1))
-    de3 = this%grhode0*exp(y(2))
+    if (HasCDMDensityWeight(this)) then
+        de3 = this%grhode0*y(2)
+    else
+        de3 = this%grhode0*exp(y(2))
+    end if
     dark4 = a*(de3 + c3)
     call ExpansionTerms(this, a, other4, enthalpy4)
-    if (.not. all(ieee_is_finite([c3, de3, dark4 + other4])) .or. min(c3, de3, dark4 + other4) <= 0._dl) then
-        call GlobalError('IDEQ: dark densities or Friedmann density left the positive domain', error_darkenergy)
+    if (.not. all(ieee_is_finite([c3, de3, dark4 + other4])) .or. min(c3, dark4 + other4) <= 0._dl) then
+        call GlobalError('IDEQ requires finite densities, positive CDM and positive total Friedmann density', &
+            error_darkenergy)
         return
     end if
-    call EvaluateTransferLaw(this%q_model, this%xi, c3/a, de3/a, frequency, power_c, power_de)
-    transfer = frequency*a/sqrt((dark4 + other4)/3)
-    yprime(1) = -transfer*de3/c3
-    yprime(2) = -3*(this%w_lam + (1 - a)*this%wa) + transfer
+    if ((this%q_model == hd_rho_de .or. this%q_model == hd_rho_c) .and. dark4 <= 0._dl) then
+        call GlobalError('IDEQ: H_d requires positive rho_c + rho_de', error_darkenergy)
+        return
+    end if
+    w = this%w_lam + (1 - a)*this%wa
+    if (HasCDMDensityWeight(this)) then
+        ! Work in units of H to avoid very large conformal rates below the interpolation table.
+        transfer = CouplingRate(this%q_model, this%xi, 1._dl, 3*dark4/(dark4 + other4))
+        yprime(1) = -transfer
+        yprime(2) = -3*w*y(2) + transfer*c3/this%grhode0
+    else
+        if (this%q_model == hd_rho_de) then
+            frequency = CouplingRate(this%q_model, this%xi, 0._dl, c3/a + de3/a)
+            transfer = frequency*a/sqrt((dark4 + other4)/3)
+        else
+            transfer = this%xi
+        end if
+        yprime(1) = -transfer*de3/c3
+        yprime(2) = -3*w + transfer
+    end if
     if (.not. all(ieee_is_finite(yprime))) call GlobalError('IDEQ: singular transfer rate', error_darkenergy)
+    end subroutine
+
+    subroutine EvolveSignedTail(this, start, y, target)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(in) :: start, target
+    real(dl), intent(inout) :: y(2)
+    type(RungeKuttaDP45Settings) :: settings
+    real(dl) :: x, work(2, 9)
+    integer :: ind
+    if (start == target) return
+    x = start
+    ind = 2
+    settings%error_control = RK45ErrorRelativeFloor
+    settings%error_floor = max(1.e-240_dl, abs(y(2))*1.e-14_dl)
+    settings%max_step_size = 0.05_dl
+    settings%min_step_size = 8*epsilon(x)*max(abs(start), abs(target), 1._dl)
+    call RungeKuttaDP45(this, 2, FluidEvolution, x, y, target, 1.e-10_dl, ind, settings, 2, work)
+    if (ind < 0 .and. global_error_flag == 0) call GlobalError('IDEQ: early signed-density evolution failed', &
+        error_darkenergy)
     end subroutine
 
     subroutine DarkDensities(this, a, c3, de3)
@@ -278,11 +348,18 @@
     real(dl) :: loga, t, s, y(2), start, work(2, 9)
     loga = log(max(a, tiny(a)))
     if (loga <= log_a_min) then
-        y = this%history(:, 1) + (loga - log_a_min)*this%slopes(:, 1)
+        if (HasCDMDensityWeight(this)) then
+            ! A weak CDM-weighted interaction can have its zero below the cached history.
+            y = this%history(:, 1)
+            call EvolveSignedTail(this, log_a_min, y, loga)
+        else
+            y = this%history(:, 1) + (loga - log_a_min)*this%slopes(:, 1)
+        end if
     else if (loga >= 0._dl) then
         ! Never extrapolate the present-day slope into the future. Typical
         ! integrations end at a=1; a future query only pays for its own interval.
         y = 0._dl
+        if (HasCDMDensityWeight(this)) y(2) = 1._dl
         if (loga > 0._dl) then
             start = 0._dl
             ind = 1
@@ -299,8 +376,76 @@
             + dlog_a*s*t*(s*this%slopes(:, i) - t*this%slopes(:, i + 1))
     end if
     c3 = this%grhoc0*exp(y(1))
-    de3 = this%grhode0*exp(y(2))
+    if (HasCDMDensityWeight(this)) then
+        de3 = this%grhode0*y(2)
+    else
+        de3 = this%grhode0*exp(y(2))
+    end if
     end subroutine
+
+    subroutine FindDECrossing(this)
+    class(TIDEQ) :: this
+    real(dl) :: lo, hi, mid, c3, de3
+    integer :: i, it
+    ! The signed source has the sign of xi wherever its clock and CDM density are positive.
+    ! Every simple zero therefore has the same orientation, so there can be at most one.
+    if (this%xi <= 0._dl .or. this%history(2, 1) > 0._dl) return
+    do i = 1, n_history - 1
+        if (this%history(2, i + 1) >= 0._dl) exit
+    end do
+    lo = (i - n_history)*dlog_a
+    hi = lo + dlog_a
+    do it = 1, 48
+        mid = (lo + hi)/2
+        call DarkDensities(this, exp(mid), c3, de3)
+        if (de3 < 0) then
+            lo = mid
+        else
+            hi = mid
+        end if
+    end do
+    this%crossing_a = exp((lo + hi)/2)
+    end subroutine
+
+    real(dl) function DECrossingFrom(this, a_start) result(crossing)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(in) :: a_start
+    real(dl) :: lo, hi, mid, upper_state(2), trial(2)
+    integer :: it
+    crossing = this%crossing_a
+    if (crossing > 0._dl .or. .not. HasCDMDensityWeight(this) .or. this%xi <= 0._dl) return
+    if (a_start >= exp(log_a_min) .or. a_start <= 0._dl) return
+    ! Only search below the cached history when a requested trajectory actually starts there.
+    hi = log_a_min
+    lo = log(a_start)
+    upper_state = this%history(:, 1)
+    trial = upper_state
+    call EvolveSignedTail(this, hi, trial, lo)
+    if (global_error_flag /= 0 .or. trial(2) > 0._dl) return
+    do it = 1, 48
+        mid = (lo + hi)/2
+        trial = upper_state
+        call EvolveSignedTail(this, hi, trial, mid)
+        if (global_error_flag /= 0) return
+        if (trial(2) < 0._dl) then
+            lo = mid
+        else
+            hi = mid
+            upper_state = trial
+        end if
+    end do
+    crossing = exp((lo + hi)/2)
+    end function
+
+    pure real(dl) function CouplingRate(q_model, xi, adotoa, dark_density) result(rate)
+    integer, intent(in) :: q_model
+    real(dl), intent(in) :: xi, adotoa, dark_density
+    if (q_model == hd_rho_de .or. q_model == hd_rho_c) then
+        rate = xi*sqrt(dark_density/3)
+    else
+        rate = xi*adotoa
+    end if
+    end function
 
     real(dl) function FluidCDMGrhoa4(this, a, grhoc0)
     class(TIDEQ), intent(in) :: this
@@ -353,37 +498,66 @@
     end function
 
     pure subroutine EvaluateTransferLaw(q_model, xi, gc, gde, frequency, power_c, power_de)
-    ! Each local prescription supplies a Q/rho_de times the scale factor and
-    ! the logarithmic derivatives of Q with respect to each physical density.
+    ! Original exported hd_rho_de-only interface, which accepts no full Friedmann H.
+    ! The solver uses EvaluateTransfer's absolute density derivatives for all prescriptions.
     integer, intent(in) :: q_model
     real(dl), intent(in) :: xi, gc, gde
     real(dl), intent(out) :: frequency, power_c, power_de
     select case (q_model)
     case (hd_rho_de)
-        frequency = xi*sqrt((gc + gde)/3)
+        frequency = CouplingRate(q_model, xi, 0._dl, gc + gde)
         power_c = 0.5_dl*gc/(gc + gde)
         power_de = 1 + 0.5_dl*gde/(gc + gde)
     case default
-        ! Invalid selectors are rejected by FluidInit before integration.
         frequency = 0
         power_c = 0
         power_de = 0
     end select
     end subroutine
 
-    real(dl) function CDMLossRate(this, grhoc_t, grhov_t)
+    pure subroutine EvaluateTransfer(q_model, xi, adotoa, gc, gde, gq, dqdc, dqde)
+    ! g_i = kappa*a^2*rho_i, gq = kappa*a^3*Q; dqdi are the synchronous partials of gq in g_i.
+    ! H(a) is homogeneous on CDM-comoving synchronous slices, whereas H_d depends on both local densities.
+    integer, intent(in) :: q_model
+    real(dl), intent(in) :: xi, adotoa, gc, gde
+    real(dl), intent(out) :: gq, dqdc, dqde
+    real(dl) :: rate, clock_gradient
+    rate = CouplingRate(q_model, xi, adotoa, gc + gde)
+    select case (q_model)
+    case (hd_rho_c, h_rho_c)
+        gq = gc*rate
+        dqdc = rate
+        dqde = 0._dl
+    case (hd_rho_de, h_rho_de)
+        gq = gde*rate
+        dqdc = 0._dl
+        dqde = rate
+    case default
+        gq = 0._dl
+        dqdc = 0._dl
+        dqde = 0._dl
+    end select
+    if (q_model == hd_rho_de .or. q_model == hd_rho_c) then
+        clock_gradient = gq/(2*(gc + gde))
+        dqdc = dqdc + clock_gradient
+        dqde = dqde + clock_gradient
+    end if
+    end subroutine
+
+    real(dl) function CDMLossRate(this, grhoc_t, grhov_t, adotoa)
     class(TIDEQ), intent(in) :: this
-    real(dl), intent(in) :: grhoc_t, grhov_t
-    real(dl) :: frequency, power_c, power_de
-    call EvaluateTransferLaw(this%q_model, this%xi, grhoc_t, grhov_t, frequency, power_c, power_de)
-    CDMLossRate = frequency*grhov_t/grhoc_t
+    real(dl), intent(in) :: grhoc_t, grhov_t, adotoa
+    real(dl) :: gq, dqdc, dqde
+    call EvaluateTransfer(this%q_model, this%xi, adotoa, grhoc_t, grhov_t, gq, dqdc, dqde)
+    CDMLossRate = gq/grhoc_t
     end function
 
-    pure subroutine LinearTransfer(gq, gc, c1, c2, delta_c, delta_de, delta_gq, cdm_source)
-    real(dl), intent(in) :: gq, gc, c1, c2, delta_c, delta_de
+    pure subroutine LinearTransfer(gq, gc, dqde, cdm_coefficient, delta_c, de_perturbation, delta_gq, cdm_source)
+    real(dl), intent(in) :: gq, gc, dqde, cdm_coefficient, delta_c, de_perturbation
     real(dl), intent(out) :: delta_gq, cdm_source
-    delta_gq = c1*delta_de + c2*delta_c
-    cdm_source = (gq*delta_c - delta_gq)/gc
+    delta_gq = dqde*de_perturbation + cdm_coefficient*delta_c
+    ! Subtract the coefficients first so h_rho_c cancels exactly, including with fused multiply-add.
+    cdm_source = ((gq - cdm_coefficient)*delta_c - dqde*de_perturbation)/gc
     end subroutine
 
     subroutine UncoupledStressEnergy(this, dgrhoe, dgqe, &
@@ -426,35 +600,138 @@
     end if
     end function
 
-    subroutine FluidInitial(this, y, tau, k, clxc)
+    subroutine CheckPerturbationRange(this, State, a_start, taustart, tauend)
     class(TIDEQ), intent(in) :: this
-    real(dl), intent(out) :: y(2)
-    real(dl), intent(in) :: tau, k, clxc
-    real(dl) :: w_early, normalization
-    ! Regular adiabatic radiation-era mode: h = -2*delta_c at leading order,
-    ! h proportional to tau^2, H_d/H -> 0. The evolved variables are delta_e and (1+w)*v_e.
-    w_early = this%w_lam + this%wa
-    normalization = 2*clxc*(1 + w_early)/(8 + 6*this%cs2_lam - 12*w_early)
-    y(1) = normalization*(4 - 3*this%cs2_lam)
-    y(2) = normalization*this%cs2_lam*k*tau
+    type(CAMBdata), intent(inout) :: State
+    real(dl), intent(in) :: a_start, taustart
+    real(dl), intent(in), optional :: tauend
+    real(dl) :: crossing_a, crossing_tau
+    character(len=160) :: message
+    if (this%cs2_lam == 0._dl) return
+    crossing_a = this%DECrossingFrom(a_start)
+    if (crossing_a <= 0._dl) return
+    crossing_tau = State%DeltaTime(0._dl, crossing_a, 1.e-10_dl)
+    if (crossing_tau < taustart) return
+    if (present(tauend)) then
+        if (tauend < crossing_tau) return
+    end if
+    write(message, '(3a,ES12.5,a)') 'IDEQ ', trim(q_model_names(this%q_model)), &
+        ': the cs2 > 0 fluid encounters rho_DE = 0 at a = ', crossing_a, '; use ide_perturbations = ppf'
+    !$OMP CRITICAL(IDEQCrossingError)
+    if (global_error_flag == 0) call GlobalError(trim(message), error_darkenergy)
+    !$OMP END CRITICAL(IDEQCrossingError)
     end subroutine
 
-    pure subroutine FluidStressEnergy(y, grhov_t, dgrhoe, dgqe)
-    real(dl), intent(in) :: y(2), grhov_t
+    ! For a pressureless-rest-frame fluid, adiabatic CDM-aligned transfer preserves v_DE=0.
+    ! For CDM-weighted Q evolve delta rho_DE / rho_c, which can cross rho_DE=0 smoothly.
+    pure logical function UsesAbsoluteDensity(this)
+    class(TIDEQ), intent(in) :: this
+    UsesAbsoluteDensity = this%cs2_lam == 0._dl .and. (this%q_model == h_rho_c .or. this%q_model == hd_rho_c)
+    end function
+
+    subroutine FluidInitial(this, y, a, tau, k, clxc)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(out) :: y(2)
+    real(dl), intent(in) :: a, tau, k, clxc
+    real(dl) :: w_early, normalization, gc, ge, c3, de3, other4, enthalpy4, hubble, gq, dq_c, dq_e
+    real(dl) :: rate, cdm_forcing, rho_slope, m11, m12, m21, m22, rhs, determinant
+    w_early = this%w_lam + this%wa
+    if (this%q_model == hd_rho_de) then
+        ! H_d/H -> 0 for the original DE-weighted law.
+        normalization = 2*clxc*(1 + w_early)/(8 + 6*this%cs2_lam - 12*w_early)
+        y(1) = normalization*(4 - 3*this%cs2_lam)
+        y(2) = normalization*this%cs2_lam*k*tau
+        return
+    end if
+    call DarkDensities(this, a, c3, de3)
+    call ExpansionTerms(this, a, other4, enthalpy4)
+    gc = c3/a
+    ge = de3/a
+    hubble = sqrt((other4 + a*(c3 + de3))/3)/a
+    call EvaluateTransfer(this%q_model, this%xi, hubble, gc, ge, gq, dq_c, dq_e)
+    if (UsesAbsoluteDensity(this)) then
+        ! In radiation domination the metric forces delta_c proportional to tau^2.
+        ! Split the solution for delta rho_DE/rho_c into a term proportional to
+        ! rho_DE/rho_c and a term forced by Q. This avoids division by rho_DE.
+        normalization = 2*(1 + w_early)/(2 - 3*w_early)
+        if (this%q_model == h_rho_c) then
+            if (this%xi == 2._dl .and. normalization /= 1._dl) then
+                call GlobalError('IDEQ fluid: resonant cold-fluid radiation-era growing mode', error_darkenergy)
+                return
+            end if
+            cdm_forcing = 0._dl
+            if (normalization /= 1._dl) cdm_forcing = (1 - normalization)*this%xi/(2 - this%xi)
+        else
+            ! aQ/(H_conformal rho_c) scales as a^(1/2) and delta Q/Q -> 3 delta_c/2.
+            cdm_forcing = (1.5_dl - normalization)*gq/(2.5_dl*gc*hubble)
+        end if
+        y(1) = clxc*(normalization*ge/gc + cdm_forcing)
+        y(2) = 0._dl
+        return
+    end if
+    ! Match the radiation-era continuity and Euler equations to the forced growing
+    ! mode delta_DE=D delta_c, v_DE=V k tau delta_c, retaining the early transfer.
+    if (this%q_model == h_rho_de) then
+        rate = this%xi
+        rhs = 2*(1 + w_early)
+    else
+        rate = gq/(hubble*ge)
+        rhs = 2*(1 + w_early) + dq_c*gc/(hubble*ge)
+    end if
+    rho_slope = -3*(1 + w_early) + rate
+    m11 = 2 + 3*(this%cs2_lam - w_early) + rate - dq_e/hubble
+    m12 = 3*(w_early - this%cs2_lam)*rho_slope
+    m21 = -this%cs2_lam/(1 + w_early)
+    m22 = 4 - 3*this%cs2_lam + (1 + this%cs2_lam)*rate/(1 + w_early)
+    if (this%cs2_lam == 0._dl) then
+        y(1) = clxc*rhs/m11
+        y(2) = 0._dl
+        return
+    end if
+    determinant = m11*m22 - m12*m21
+    if (abs(determinant) <= 64*epsilon(1._dl)*max(1._dl, abs(m11*m22), abs(m12*m21))) then
+        call GlobalError('IDEQ fluid: resonant radiation-era growing mode; use ide_perturbations = ppf', &
+            error_darkenergy)
+        return
+    end if
+    y(1) = clxc*rhs*m22/determinant
+    y(2) = -clxc*rhs*m21*(1 + w_early)*k*tau/determinant
+    end subroutine
+
+    pure subroutine FluidStressEnergy(this, y, grhoc_t, grhov_t, dgrhoe, dgqe)
+    class(TIDEQ), intent(in) :: this
+    real(dl), intent(in) :: y(2), grhoc_t, grhov_t
     real(dl), intent(out) :: dgrhoe, dgqe
-    dgrhoe = grhov_t*y(1)
-    dgqe = grhov_t*y(2)
+    if (UsesAbsoluteDensity(this)) then
+        dgrhoe = grhoc_t*y(1)
+        dgqe = 0._dl
+    else
+        dgrhoe = grhov_t*y(1)
+        dgqe = grhov_t*y(2)
+    end if
     end subroutine
 
     subroutine FluidDerivatives(this, a, adotoa, k, z, w, grhoc_t, grhov_t, clxc, y, yprime, cdm_source)
     class(TIDEQ), intent(in) :: this
     real(dl), intent(in) :: a, adotoa, k, z, w, grhoc_t, grhov_t, clxc, y(2)
     real(dl), intent(out) :: yprime(2), cdm_source
-    real(dl) :: frequency, power_c, power_de, gq, delta_gq, rho_prime_over_rho, wprime, pressure_over_rho
+    real(dl) :: frequency, gq, delta_gq, rho_prime_over_rho, wprime, pressure_over_rho
+    real(dl) :: dq_c, dq_e, dgrhoe, dgqe
 
-    call EvaluateTransferLaw(this%q_model, this%xi, grhoc_t, grhov_t, frequency, power_c, power_de)
-    gq = grhov_t*frequency
-    call LinearTransfer(gq, grhoc_t, gq*power_de, gq*power_c, clxc, y(1), delta_gq, cdm_source)
+    call EvaluateTransfer(this%q_model, this%xi, adotoa, grhoc_t, grhov_t, gq, dq_c, dq_e)
+    call this%FluidStressEnergy(y, grhoc_t, grhov_t, dgrhoe, dgqe)
+    call LinearTransfer(gq, grhoc_t, dq_e, dq_c*grhoc_t, clxc, dgrhoe, delta_gq, cdm_source)
+    if (UsesAbsoluteDensity(this)) then
+        ! y(1) = delta rho_DE/rho_c, delta p_DE = J_DE = 0 on the regular cs2 = 0 mode.
+        yprime(1) = -k*z*(1 + w)*grhov_t/grhoc_t + (delta_gq + gq*y(1))/grhoc_t
+        yprime(2) = 0._dl
+        return
+    end if
+    if (this%q_model == h_rho_de) then
+        frequency = this%xi*adotoa
+    else
+        frequency = gq/grhov_t
+    end if
 
     ! Transform delta p_rest = cs^2 delta rho_rest into synchronous gauge.
     ! p' - cs^2 rho' stays well defined even when the background rho' vanishes.
@@ -463,8 +740,9 @@
     pressure_over_rho = this%cs2_lam*y(1) + (wprime + (w - this%cs2_lam)*rho_prime_over_rho)*y(2)/((1 + w)*k)
     ! Energy transfer enters the continuity equation with the opposite sign to CDM's.
     ! The spatial transfer is zero in the CDM frame, so (rho_e*u_e)' + 4 H rho_e*u_e = k*delta p_e.
-    yprime(1) = -k*(y(2) + (1 + w)*z) - 3*adotoa*(pressure_over_rho - w*y(1)) &
-        + delta_gq/grhov_t - frequency*y(1)
+    yprime(1) = -k*(y(2) + (1 + w)*z) - 3*adotoa*(pressure_over_rho - w*y(1))
+    ! Q proportional to H(a)*rho_DE gives delta_gq = gq*delta_DE in this gauge.
+    if (this%q_model /= h_rho_de) yprime(1) = yprime(1) + delta_gq/grhov_t - frequency*y(1)
     yprime(2) = -(4*adotoa + rho_prime_over_rho)*y(2) + k*pressure_over_rho
     end subroutine
 
@@ -480,18 +758,23 @@
     real(dl), intent(in) :: ay(*), clxc, delta_pT, pTprime, dgpi, tight_pi_coeff, vb
     real(dl), intent(inout) :: ayprime(*)
     real(dl), intent(out) :: dgrhoe, dgqe, dgrho_de_cdm_source, weyl_correction
-    real(dl) :: enthalpy, vt, vtprime, gamma, gamma_dot, gq, delta_gq, c1, c2, sigma, lapse
-    real(dl) :: source, fa, x, k2, xscale, dloggq, quasi_static_gamma, local_frequency, power_c, power_de
+    real(dl) :: enthalpy, vt, vtprime, gamma, gamma_dot, gq, delta_gq, c2, sigma, lapse
+    real(dl) :: dq_c, dq_e, clock_slope, gqprime
+    real(dl) :: source, fa, x, k2, xscale, quasi_static_gamma
     real(dl), parameter :: quasi_static_ckh2 = 30._dl
 
     k2 = k*k
     enthalpy = grho - grhov_t + gpres_noDE
     vt = dgq/enthalpy
     gamma = ay(w_ix)
-    call EvaluateTransferLaw(this%q_model, this%xi, grhoc_t, grhov_t, local_frequency, power_c, power_de)
-    gq = local_frequency*grhov_t
-    c1 = gq*power_de
-    c2 = gq*power_c
+    call EvaluateTransfer(this%q_model, this%xi, adotoa, grhoc_t, grhov_t, gq, dq_c, dq_e)
+    c2 = dq_c*grhoc_t
+    clock_slope = 0._dl
+    if (this%q_model == h_rho_de .or. this%q_model == h_rho_c) then
+        ! The prescribed physical H has delta H_sync=0. In the non-DE-comoving
+        ! frame delta H_T/H=-(H'/H) v_T/k, where the background is flat at finite xi.
+        clock_slope = -(grho + gpres_noDE + w*grhov_t)/(2*adotoa)
+    end if
 
     ! X is the transfer correction to the synchronous/comoving density transformation.
     x = gq*vt/k
@@ -500,7 +783,7 @@
     source = (grhov_t*(1 + w)*k*(vt + sigma) + (3*adotoa*x - gq*lapse &
         - c2*(clxc + (3*adotoa + gq/grhoc_t)*vt/k))/kf1)/(2*k2)
     ! Our source has conformal-time units; native CAMB's S_Gamma divides this by H_conformal.
-    source = source + c1/grhov_t*gamma
+    source = source + dq_e*gamma + clock_slope*x/(2*k2*kf1)
     xscale = (this%c_Gamma_ppf*k/adotoa)**2
     if (xscale > quasi_static_ckh2) then
         quasi_static_gamma = source/adotoa/(1 + xscale)**2
@@ -512,14 +795,17 @@
     fa = 1 + 3*enthalpy/(2*k2*kf1)
     dgqe = -2*k*(source - gamma_dot - adotoa*gamma)/fa + vt*grhov_t*(1 + w)
     dgrhoe = -2*k2*kf1*gamma - 3*adotoa*dgqe/k + x
-    call LinearTransfer(gq, grhoc_t, c1, c2, clxc, dgrhoe/grhov_t, delta_gq, dgrho_de_cdm_source)
 
     ! The native PPF Weyl-derivative formula differentiates -2 k^2 K_1 Gamma.
     ! Coupled comoving DE density also contains X; subtract the DE continuity
     ! source that cancels CDM's opposite source in the total density derivative.
     vtprime = -adotoa*vt - k*lapse
-    dloggq = 3*adotoa + power_de*(-3*adotoa*(1 + w) + local_frequency) + power_c*(-3*adotoa - gq/grhoc_t)
-    weyl_correction = ((dloggq - 2*adotoa)*x + gq*vtprime/k - delta_gq)/kf1
+    ! Absolute derivatives are regular at zero DE density. G=κa³Q has both
+    ! an explicit clock derivative and the dependence on the two physical densities.
+    call LinearTransfer(gq, grhoc_t, dq_e, c2, clxc, dgrhoe, delta_gq, dgrho_de_cdm_source)
+    gqprime = (3*adotoa + clock_slope)*gq + dq_e*(gq - 3*adotoa*(1 + w)*grhov_t) &
+        - dq_c*(3*adotoa*grhoc_t + gq)
+    weyl_correction = ((gqprime - 2*adotoa*gq)*vt/k + gq*vtprime/k - delta_gq)/kf1
     end subroutine
 
     end module DarkEnergyIDEQ

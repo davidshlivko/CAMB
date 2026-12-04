@@ -112,6 +112,8 @@ evolve_names = transfer_names + [
     "dgq_ide",
     "dgrho_ide",
     "sigma_synch_ide",
+    "dgrho_de",
+    "dgq_de",
 ]
 
 background_names = [

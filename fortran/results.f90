@@ -274,6 +274,7 @@
     procedure :: sound_horizon => CAMBdata_sound_horizon
     procedure :: sound_horizon_zArr => CAMBdata_sound_horizon_zArr
     procedure :: RedshiftAtTimeArr => CAMBdata_RedshiftAtTimeArr
+    procedure :: EarlyScaleFactor
     procedure :: BAO_D_v => CAMBdata_BAO_D_v
     procedure :: CosmomcTheta => CAMBdata_CosmomcTheta
     procedure :: get_lmax_lensed => CAMBdata_get_lmax_lensed
@@ -1023,6 +1024,36 @@
 
     end subroutine CAMBdata_sound_horizon_zArr
 
+    real(dl) function EarlyScaleFactor(this, tau) result(a)
+    class(CAMBdata), intent(in) :: this
+    real(dl), intent(in) :: tau
+    real(dl) :: a_lower, a_upper, tau_at_a
+    integer :: i
+    ! The usual radiation/matter series assumes a constant a^3*rho_c. Invert the actual IDE tau(a).
+    a = 0._dl
+    if (tau <= 0._dl) return
+    if (this%ThermoData%ScaleFactorAtTime%n > 0 .and. tau > this%ThermoData%tauminn) then
+        a = this%ThermoData%ScaleFactorAtTime%Value(tau)
+        return
+    end if
+    a_lower = 0._dl
+    a_upper = max(tau*this%adotrad, 1.e-16_dl)
+    do i = 1, 64
+        if (this%DeltaTime(0._dl, a_upper, 1.e-10_dl) >= tau) exit
+        a_upper = min(1._dl, 2._dl*a_upper)
+    end do
+    do i = 1, 50
+        a = 0.5_dl*(a_lower + a_upper)
+        tau_at_a = this%DeltaTime(0._dl, a, 1.e-10_dl)
+        if (tau_at_a < tau) then
+            a_lower = a
+        else
+            a_upper = a
+        end if
+        if (abs(tau_at_a - tau) < 1.e-8_dl*tau) exit
+    end do
+    end function EarlyScaleFactor
+
     subroutine CAMBdata_RedshiftAtTimeArr(this, arr, tau, n)
     class(CAMBdata) :: this
     integer, intent(in) :: n
@@ -1030,10 +1061,12 @@
     real(dl), intent(in) :: tau(n)
     integer i
     real(dl) om, grhoc_early
+    logical :: exact_early
 
     if (this%ThermoData%ScaleFactorAtTime%n == 0) &
         call GlobalError('RedshiftAtTimeArr: background history not calculated', error_unsupported_params)
     if (global_error_flag /= 0) return
+    exact_early = this%CP%DarkEnergy%UsesExactEarlyExpansion()
     grhoc_early = this%grhoc
     if (this%CP%DarkEnergy%HasCoupledCDM()) grhoc_early = this%CP%DarkEnergy%EarlyCDMGrhoa3(this%grhoc)
     om = (this%grhob + grhoc_early)/ &
@@ -1041,7 +1074,11 @@
     !$OMP PARALLEL DO DEFAULT(SHARED), PRIVATE(i), IF(n >= redshift_arr_omp_min_n)
     do i = 1, n
         if (tau(i) < this%ThermoData%tauminn*1.1) then
-            arr(i) = 1/(this%adotrad*tau(i)*(1 + om*tau(i)/4)) - 1
+            if (exact_early) then
+                arr(i) = 1/this%EarlyScaleFactor(tau(i)) - 1
+            else
+                arr(i) = 1/(this%adotrad*tau(i)*(1 + om*tau(i)/4)) - 1
+            end if
         else
             arr(i) = 1/this%ThermoData%ScaleFactorAtTime%Value(tau(i)) - 1
         end if
@@ -2097,10 +2134,10 @@
     real(dl) tau, a, a2
     real(dl) adot, fe, thomc0
     real(dl) dtbdla, vfi, cf1, maxvis, vis, z_scale
-    integer ncount, i, j1, iv, ns, root_iter
+    integer ncount, i, j1, iv, ns
     real(dl), allocatable :: spline_data(:)
     real(dl) last_dotmu, om
-    real(dl) a_verydom, verydom_threshold, a_lower, a_upper, tau_at_a
+    real(dl) a_verydom, verydom_threshold
     real(dl) awin_lens1p, awin_lens2p, dwing_lens, rs, DA
     real(dl) da_lin ! linear scale factor step used when inverting tau(a)
     real(dl) a_eq, rs_eq, tau_eq, rstar
@@ -2192,24 +2229,7 @@
         end associate
     end do
     if (CP%DarkEnergy%HasCoupledCDM()) then
-        ! The analytic radiation/matter inversion uses present-day CDM scaling. Invert the actual IDE tau(a).
-        a0 = this%tauminn*State%adotrad
-        a_lower = 0._dl
-        a_upper = max(a0, 1.e-16_dl)
-        do root_iter = 1, 64
-            if (State%DeltaTime(0._dl, a_upper, 1.e-10_dl) >= this%tauminn) exit
-            a_upper = min(1._dl, 2._dl*a_upper)
-        end do
-        do root_iter = 1, 50
-            a0 = 0.5_dl*(a_lower + a_upper)
-            tau_at_a = State%DeltaTime(0._dl, a0, 1.e-10_dl)
-            if (tau_at_a < this%tauminn) then
-                a_lower = a0
-            else
-                a_upper = a0
-            end if
-            if (abs(tau_at_a - this%tauminn) < 1.e-8_dl*this%tauminn) exit
-        end do
+        a0 = State%EarlyScaleFactor(this%tauminn)
     else
         om = (State%grhob + State%grhoc)/ &
             sqrt(3*(State%grhog + sum(State%grhormass(1:CP%Nu_mass_eigenstates)) + State%grhornomass))

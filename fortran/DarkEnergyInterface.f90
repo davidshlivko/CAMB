@@ -13,6 +13,7 @@
     procedure :: Init
     procedure :: RequiresResolution
     procedure :: HasCoupledCDM
+    procedure :: UsesExactEarlyExpansion
     procedure :: EarlyCDMGrhoa3
     procedure :: ResolveBackground
     procedure :: CDMGrhoa4
@@ -107,6 +108,11 @@
     HasCoupledCDM = this%RequiresResolution()
 
     end function HasCoupledCDM
+
+    logical function UsesExactEarlyExpansion(this)
+    class(TDarkEnergyModel), intent(in) :: this
+    UsesExactEarlyExpansion = .false.
+    end function UsesExactEarlyExpansion
 
     real(dl) function EarlyCDMGrhoa3(this, grhoc0)
     class(TDarkEnergyModel), intent(in) :: this

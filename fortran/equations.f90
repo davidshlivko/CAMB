@@ -75,6 +75,7 @@
         real(dl) :: diagnostic_z = 0._dl
         real(dl) :: diagnostic_dgq = 0._dl
         real(dl) :: diagnostic_dgrho = 0._dl
+        real(dl) :: diagnostic_dgrho_de = 0._dl, diagnostic_dgq_de = 0._dl
         real(dl) :: diagnostic_sigma = 0._dl
 
         integer w_ix ! Index of two quintessence equations
@@ -1938,12 +1939,13 @@
 
     end subroutine outputv
 
-    subroutine initial(EV, y, tau)
+    subroutine initial(EV, y, tau, tauend)
     ! Scalar initial conditions. See docs/InitialConditionsSeries.ipynb for derivation.
     implicit none
 
     type(EvolutionVars) EV
     real(dl) y(EV%nvar)
+    real(dl), intent(in), optional :: tauend
     real(dl) Rp15, tau, x, x2, x3, om, omtau, &
         Rc, Rb, Rv, Rg, grhonu, chi
     real(dl) k, k2
@@ -2009,9 +2011,15 @@
     grhonu = rhomass + State%grhornomass
 
     grhoc_early = State%grhoc
+    a_init = 0._dl
     if (EV%is_ide .or. associated(EV%ideq)) then
         a_init = CP%DarkEnergy%InitialScaleFactor()
-        grhoc_early = CP%DarkEnergy%EarlyCDMGrhoa3(State%grhoc)
+        if (CP%DarkEnergy%UsesExactEarlyExpansion()) then
+            a_init = State%EarlyScaleFactor(tau)
+            grhoc_early = CP%DarkEnergy%CDMGrhoa4(a_init, State%grhoc)/a_init
+        else
+            grhoc_early = CP%DarkEnergy%EarlyCDMGrhoa3(State%grhoc)
+        end if
         if (CP%Scalar_initial_condition /= initial_adiabatic) then
             call GlobalError('IDE scalar evolution requires adiabatic initial conditions', error_unsupported_params)
             return
@@ -2034,7 +2042,11 @@
         call MpiStop('Invalid initial condition for scalar modes')
 
     a = tau*State%adotrad*(1 + omtau/4)
-    if (EV%is_ide) a = a_init
+    if (a_init > 0._dl) a = a_init
+    if (EV%evolve_ideq_fluid) then
+        call EV%ideq%CheckPerturbationRange(State, a, tau, tauend)
+        if (global_error_flag /= 0) return
+    end if
     a2 = a*a
 
     initv = 0
@@ -2133,7 +2145,8 @@
     !             to 2.
     if (CP%DarkEnergy%num_perturb_equations > 0) then
         if (EV%evolve_ideq_fluid) then
-            call EV%ideq%FluidInitial(initvec(i_clxde:i_clxde + 1), tau, k, initvec(i_clxc))
+            call EV%ideq%FluidInitial(initvec(i_clxde:i_clxde + 1), a, tau, k, initvec(i_clxc))
+            if (global_error_flag /= 0) return
         else
             call CP%DarkEnergy%PerturbationInitial(initvec(i_clxde:i_clxde + CP%DarkEnergy%num_perturb_equations - 1), &
                 a, tau, k)
@@ -2344,6 +2357,7 @@
     use constants, only: barssc0, Compton_CT, line21_const
     use MassiveNu
     use Recombination, only: CB1
+    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     implicit none
     type(EvolutionVars) EV
     integer n, nu_i
@@ -2515,7 +2529,7 @@
 
     if (.not. EV%is_cosmological_constant) then
         if (EV%evolve_ideq_fluid) then
-            call EV%ideq%FluidStressEnergy(ay(EV%w_ix:EV%w_ix + 1), grhov_t, dgrho_de, dgq_de)
+            call EV%ideq%FluidStressEnergy(ay(EV%w_ix:EV%w_ix + 1), grhoc_t, grhov_t, dgrho_de, dgq_de)
         else if (associated(EV%ideq)) then
             delta_pT = (grhog_t*clxg + grhor_t*clxr)/3 + grhob_t*delta_p_b + nu_stresses(1)
             pTprime = adotoa*(-4*(grhog_t + grhor_t)/3 + nu_stresses(3))
@@ -2926,6 +2940,8 @@
             dgrho_de = 0
             dgq_de = 0
         end if
+        EV%diagnostic_dgrho_de = dgrho_de
+        EV%diagnostic_dgq_de = dgq_de
 
         dgpi = grhor_t*pir + grhog_t*pig
         dgpi_diff = 0 ! sum (3*p_nu -rho_nu)*pi_nu
@@ -3043,14 +3059,22 @@
                 end select
                 block
                     procedure(TSource_func), pointer :: custom_sources_func
+                    real(dl) :: delta_de_fraction, momentum_de_fraction
 
                     call c_f_procpointer(CP%CustomSources%c_source_func, custom_sources_func)
+                    if (grhov_t == 0._dl) then
+                        delta_de_fraction = ieee_value(0._dl, ieee_quiet_nan)
+                        momentum_de_fraction = delta_de_fraction
+                    else
+                        delta_de_fraction = dgrho_de/grhov_t
+                        momentum_de_fraction = dgq_de/grhov_t
+                    end if
 
                     call custom_sources_func(EV%CustomSources, tau, a, adotoa, grho, gpres, w_dark_energy_t, cs2_de, &
                         grhob_t, grhor_t, grhoc_t, grhog_t, grhov_t, grhonu_t, &
                         k, etak, ayprime(ix_etak), phi, phidot, sigma, sigmadot, &
-                        dgrho, clxg, clxb, clxc, clxr, clxnu, dgrho_de/grhov_t, delta_p_b, &
-                        dgq, qg, qr, dgq_de/grhov_t, vb, qgdot, qrdot, vbdot, &
+                        dgrho, clxg, clxb, clxc, clxr, clxnu, delta_de_fraction, delta_p_b, &
+                        dgq, qg, qr, momentum_de_fraction, vb, qgdot, qrdot, vbdot, &
                         dgpi, pig, pir, pigdot, pirdot, diff_rhopi, &
                         polter, polterdot, polterddot, octg, octgdot, E, Edot, &
                         opacity, dopacity, ddopacity, visibility, dvisibility, ddvisibility, exptau, &

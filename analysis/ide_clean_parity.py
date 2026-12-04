@@ -10,6 +10,7 @@ To check the coupled exponential spectra against the parent IDE revision, use
 
 Use `--ideq-ppf-regression --lmax 500` to compare both IDEQ PPF entry points
 against the pre-rename PR head, including linear matter power and sigma8.
+Use `--ideq-regression` against ed3cbb6 to check the original law with both closures.
 
 The script launches separate Python processes from each worktree, so they load
 their own Fortran extensions. Both use the same physical densities, primordial
@@ -41,7 +42,11 @@ pars = camb.CAMBparams()
 if fluid_args:
     xi, wa = map(float, fluid_args)
     name = "IDEFluidPPF" if kind == "reference-ppf" else "IDEQ"
-    selector = {"ide_perturbations": "ppf"} if kind == "explicit-ppf" else {}
+    selector = {}
+    if kind == "explicit-ppf":
+        selector = {"ide_perturbations": "ppf"}
+    elif kind == "fluid":
+        selector = {"ide_perturbations": "fluid", "cs2": 0.1}
     pars = camb.set_params(dark_energy_model=name, ide_q_model="hd_rho_de", xi=xi, w=-0.9, wa=wa,
                            H0=67, omch2=0.12, ombh2=0.02237, mnu=0.06, tau=0.0544, **selector)
     pars.set_matter_power(redshifts=[1, 0], kmax=1.0, nonlinear=False, silent=True)
@@ -145,16 +150,26 @@ def compare(ide, clean):
     return report
 
 
-def run_ppf_regression(clean_tree, ide_tree, lmax, temp):
+def run_ideq_regression(clean_tree, ide_tree, lmax, temp, pre_rename):
     reference_file = Path(temp) / "reference.npz"
     candidate_file = Path(temp) / "candidate.npz"
     report = {}
     for xi in (0.0, -0.08, 0.08):
-        for wa in (0.0, -0.25):
+        cases = [(wa, "default-ppf", ("default-ppf", "explicit-ppf")) for wa in (0.0, -0.25)]
+        if not pre_rename:
+            cases.append((-0.05, "fluid", ("fluid",)))
+        for wa, baseline, selectors in cases:
             settings = (xi, wa)
-            run_case(sys.executable, clean_tree, "reference-ppf", reference_file, lmax, fluid_args=settings)
+            run_case(
+                sys.executable,
+                clean_tree,
+                "reference-ppf" if pre_rename else baseline,
+                reference_file,
+                lmax,
+                fluid_args=settings,
+            )
             with np.load(reference_file) as reference:
-                for selector in ("default-ppf", "explicit-ppf"):
+                for selector in selectors:
                     run_case(sys.executable, ide_tree, selector, candidate_file, lmax, fluid_args=settings)
                     with np.load(candidate_file) as candidate:
                         for data, tree in ((reference, clean_tree), (candidate, ide_tree)):
@@ -168,7 +183,7 @@ def run_ppf_regression(clean_tree, ide_tree, lmax, temp):
                         report[f"xi={xi},wa={wa},{selector}"] = comparison
     print(json.dumps(report, indent=2, sort_keys=True))
     if not all(np.isfinite(v) and v <= 1e-10 for case in report.values() for v in case.values()):
-        raise SystemExit("The IDEQ PPF regression exceeded 1e-10.")
+        raise SystemExit("The IDEQ regression exceeded 1e-10.")
 
 
 def main():
@@ -178,6 +193,9 @@ def main():
     parser.add_argument("--lmax", type=int, default=1000)
     comparison = parser.add_mutually_exclusive_group()
     comparison.add_argument("--ideq-ppf-regression", action="store_true", help="compare IDEQ PPF to pre-rename PR head")
+    comparison.add_argument(
+        "--ideq-regression", action="store_true", help="compare hd_rho_de PPF and fluid against ed3cbb6"
+    )
     comparison.add_argument(
         "--exponential-regression",
         action="store_true",
@@ -195,8 +213,8 @@ def main():
         parser.error("--lmax must be at least 2")
 
     with tempfile.TemporaryDirectory(prefix="ide-clean-parity-") as temp:
-        if args.ideq_ppf_regression:
-            run_ppf_regression(clean_tree, ide_tree, args.lmax, temp)
+        if args.ideq_ppf_regression or args.ideq_regression:
+            run_ideq_regression(clean_tree, ide_tree, args.lmax, temp, pre_rename=args.ideq_ppf_regression)
             return
         ide_file = Path(temp) / "ide.npz"
         clean_file = Path(temp) / "clean.npz"

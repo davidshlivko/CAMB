@@ -691,6 +691,7 @@
 
     subroutine GetOutputEvolutionFork(Data, EV, times, outputs, nsources, ncustomsources)
     use CAMBmain
+    use DarkEnergyIDEQ, only: hd_rho_de
     type(CAMBdata) :: Data
     type(EvolutionVars) EV
     real(dl), intent(in) :: times(:)
@@ -710,10 +711,11 @@
     w = 0
     y = 0
     taustart = GetTauStart(min(500._dl, EV%q))
-    ! Honor an earlier requested growing-mode sample on the coupled fluid trajectory.
-    if (EV%evolve_ideq_fluid .and. times(1) > 0._dl) taustart = min(taustart, times(1))
+    if (associated(EV%ideq) .and. times(1) > 0._dl) then
+        if (EV%evolve_ideq_fluid .or. EV%ideq%q_model /= hd_rho_de) taustart = min(taustart, times(1))
+    end if
     if (global_error_flag /= 0) return
-    call initial(EV, y, taustart)
+    call initial(EV, y, taustart, times(size(times)))
     if (global_error_flag /= 0) return
 
     tau = taustart
@@ -745,7 +747,7 @@
                 *grhoc_weight/(Data%grhob + grhoc_weight)*(y(ix_clxc) - delta)
         else if (associated(EV%ideq)) then
             call EV%ideq%BackgroundDensityAndPressure(Data%grhov, a, grhov_t)
-            cdm_loss_rate = EV%ideq%CDMLossRate(grhoc_weight/a, grhov_t)
+            cdm_loss_rate = EV%ideq%CDMLossRate(grhoc_weight/a, grhov_t, adotoa)
             ddelta = ddelta - cdm_loss_rate*grhoc_weight/(Data%grhob + grhoc_weight)*(y(ix_clxc) - delta)
         end if
         growth = ddelta/delta/adotoa
@@ -779,6 +781,12 @@
                 outputs(ide_diag_start + 5, j, EV%q_ix) = EV%diagnostic_dgrho
                 outputs(ide_diag_start + 6, j, EV%q_ix) = EV%diagnostic_sigma
             end if
+        end if
+        ! Absolute DE stress-energy in CAMB's synchronous gauge, including at rho_de = 0.
+        if (size(outputs, 1) - ncustomsources >= ide_diag_start + 8) then
+            outputs(ide_diag_start + 7, j, EV%q_ix) = EV%diagnostic_dgrho_de
+            outputs(ide_diag_start + 8, j, EV%q_ix) = EV%diagnostic_dgq_de
+            custom_start = ide_diag_start + 9
         end if
         if (ncustomsources > 0) then
             outputs(custom_start:custom_start + ncustomsources - 1, j, EV%q_ix) = custom_sources
