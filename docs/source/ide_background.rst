@@ -1,6 +1,122 @@
 Interacting dark energy
 =======================
 
+Phenomenological transfer with IDEQ
+-----------------------------------
+
+Select ``IDEQ`` to evolve cold dark matter and CPL dark energy. The transfer follows
+the CDM four-velocity, :math:`Q^\mu_{\rm de}=Q_{\rm de}u_c^\mu`.
+Positive ``xi`` transfers energy from CDM to DE.
+
+.. list-table::
+   :header-rows: 1
+
+   * - ``ide_q_model``
+     - Background transfer
+     - Synchronous-gauge perturbation
+   * - ``hd_rho_de`` (default)
+     - :math:`\xi H_d\rho_{\rm de}`
+     - :math:`\xi(H_d\delta\rho_{\rm de}+\rho_{\rm de}\delta H_d)`
+   * - ``h_rho_de``
+     - :math:`\xi H\rho_{\rm de}`
+     - :math:`\xi H\delta\rho_{\rm de}`
+   * - ``h_rho_c``
+     - :math:`\xi H\rho_c`
+     - :math:`\xi H\delta\rho_c`
+   * - ``hd_rho_c``
+     - :math:`\xi H_d\rho_c`
+     - :math:`\xi(H_d\delta\rho_c+\rho_c\delta H_d)`
+
+The ``h_`` laws use the full Friedmann rate :math:`H(a)`, with :math:`\delta H=0`
+in CDM-comoving synchronous gauge. PPF transforms the full rate perturbation
+to its non-DE comoving frame, including the time derivative of :math:`H`.
+The ``hd_`` laws instead use :math:`H_d^2=8\pi G(\rho_c+\rho_{\rm de})/3`,
+so :math:`\delta H_d/H_d=(\delta\rho_c+\delta\rho_{\rm de})/[2(\rho_c+\rho_{\rm de})]`.
+
+Use present-day ``H0`` and ``omch2``. The default equation of state is :math:`w_0=-0.9,\ w_a=0`.
+The default ``ide_perturbations="ppf"`` allows a CPL history to cross :math:`-1`.
+At nonzero coupling IDEQ requires an evolving or non-vacuum DE component.
+
+.. code-block:: python
+
+   import camb
+
+   pars = camb.set_params(
+       dark_energy_model="IDEQ", ide_q_model="hd_rho_de",
+       xi=0.05, w=-0.9, wa=0, H0=67.0, ombh2=0.02237, omch2=0.12,
+       As=2.1e-9, ns=0.965, tau=0.054, lmax=1500, lens_potential_accuracy=0, nonlinear=False,
+   )
+   results = camb.get_results(pars)
+
+Set ``ide_perturbations="fluid"`` to evolve the DE density and velocity with
+a constant DE rest-frame sound speed squared, :math:`0 \le c_s^2 \le 1`.
+Its default is one. In fluid mode, the CPL endpoints :math:`w_0` and
+:math:`w_0+w_a` must both lie strictly on the same side of :math:`-1`.
+An exact cosmological constant is allowed at zero coupling. Sound speed
+affects the perturbations. The background depends on ``w``, ``wa``, and ``xi``.
+The fluid equations evolve the DE density and momentum perturbations
+in CDM-comoving synchronous gauge. The PPF closure evolves :math:`\Gamma`
+and reconstructs the DE density and momentum. It uses ``cs2=1`` and a fixed
+transition scale.
+
+For the two CDM-density laws the past DE density can be negative even with
+positive present densities. A zero of :math:`\rho_{\rm de}` is distinct from a
+crossing of :math:`w=-1`. Background and PPF runs can pass through a density
+zero, as can the adiabatic fluid with ``cs2=0``, for which both the DE
+momentum and pressure perturbation vanish. A positive-sound-speed fluid run
+that crosses zero reports the scale factor and requires a different closure.
+Use ``get_time_evolution`` with ``dgrho_de`` and ``dgq_de`` for the absolute
+perturbations :math:`8\pi Ga^2\delta\rho_{\rm de}` and
+:math:`8\pi Ga^2(\rho_{\rm de}+p_{\rm de})v_{\rm de}`, which remain defined at a zero.
+
+In Cobaya, choose the model, interaction, and closure under ``extra_args``.
+The following YAML fragment samples the sound speed in the fluid model.
+
+.. code-block:: yaml
+
+   theory:
+     camb:
+       extra_args:
+         dark_energy_model: IDEQ
+         ide_q_model: h_rho_de
+         ide_perturbations: fluid
+         lens_potential_accuracy: 0
+   params:
+     xi: 0.04
+     w: -0.85
+     wa: 0
+     cs2:
+       prior: {min: 0, max: 1}
+
+To fix the sound speed instead, put a number such as ``cs2: 0.1`` under
+``extra_args`` and omit the ``cs2`` prior. CAMB ini files use the same
+selectors and the native key ``cs2_lam`` for the sound speed. The numerical
+parameters ``xi``, ``w``, and ``wa`` may also be sampled. At finite coupling
+use flat geometry, RECFAST, adiabatic scalar modes, and linear matter power
+and lensing. With ``xi=0``, each closure has its corresponding uncoupled limit.
+
+In CDM-comoving synchronous gauge, define :math:`f_i=\rho_i/(\rho_c+\rho_{\rm de})`.
+The default ``hd_rho_de`` law gives
+
+.. math::
+
+   \delta Q_{\rm de} = \bar Q_{\rm de}
+   \left[(1+\tfrac12 f_{\rm de})\delta_{\rm de}+\tfrac12 f_c\delta_c\right],
+   \qquad
+   \delta_c'=-\tfrac12 h'+
+   \frac{a}{\bar\rho_c}(\bar Q_{\rm de}\delta_c-\delta Q_{\rm de}).
+
+For smooth DE in CDM domination the transfer term in units of
+:math:`a\bar Q_{\rm de}\delta_c/\bar\rho_c` approaches one-half for
+``hd_rho_de``, one for ``h_rho_de``, zero for ``h_rho_c``, and minus
+one-half for ``hd_rho_c``. For ``h_rho_c`` the cancellation is exact for any
+DE perturbation at every epoch. The same transfer derivatives
+enter the PPF source with :math:`c_\Gamma=0.4` and :math:`f_\zeta=0`.
+The closure follows `Li & Zhang (2023) <https://arxiv.org/abs/2306.01593>`_.
+
+Exponential scalar field
+------------------------
+
 ``IDEExponential`` evolves a dimensionless scalar field
 :math:`\varphi=\phi/M_{\rm Pl}` with
 :math:`V(\varphi)=V_0e^{-\lambda\varphi}`. The mass of every CDM particle

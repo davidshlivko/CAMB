@@ -1357,7 +1357,7 @@
 
     ! Estimates of Thomson scattering time and Hubble time
     timeTh = (1._dl/(CT*Trad4))*ion_sum/x
-    if (Recomb%State%CP%DarkEnergy%RequiresResolution()) then
+    if (Recomb%State%CP%DarkEnergy%HasCoupledCDM()) then
         ! Keep RECFAST's matter-era factor in the handoff criterion, but use the actual IDE expansion rate.
         timeH = 2._dl/(3._dl*Hz)
     else
@@ -1411,7 +1411,7 @@
     if (timeTh < H_frac*timeH) then
         ! Original RECFAST formula here is for dTmat/dz; written directly for aTmat.
         ! The first term is the exact tightly-coupled limit aTmat -> Tnow.
-        if (Recomb%State%CP%DarkEnergy%RequiresResolution()) then
+        if (Recomb%State%CP%DarkEnergy%HasCoupledCDM()) then
             dHdz = Hz*Recomb%State%CP%DarkEnergy%ExpansionLogSlope(inv_ainv)*inv_ainv
         else
             dHdz = (Recomb%HO**2/2.d0/Hz)*(4.d0*ainv3/(1.d0 + Recomb%z_eq)*Recomb%OmegaT &

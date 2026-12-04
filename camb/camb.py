@@ -9,7 +9,7 @@ from . import constants, model, recombination
 from ._config import config
 from .baseconfig import CAMBError as CAMBError
 from .baseconfig import CAMBUnknownArgumentError, CAMBValueError, camblib, filepath_to_fortran, np
-from .dark_energy import IDEExponential
+from .dark_energy import IDEQ, IDEExponential
 from .model import CAMBparams
 from .results import CAMBdata
 from .results import ClTransferData as ClTransferData
@@ -72,8 +72,8 @@ def get_bispectrum(params, bispectrum_params=None, output_root=""):
     """
     if isinstance(params, dict):
         params = set_params(**params)
-    if isinstance(params.DarkEnergy, IDEExponential):
-        raise CAMBError("IDEExponential CMB bispectra are not validated")
+    if params._has_coupled_cdm:
+        raise CAMBError(f"{type(params.DarkEnergy).__name__} CMB bispectra are not validated")
     from .bispectrum import get_bispectrum as _get_bispectrum
 
     return _get_bispectrum(params, bispectrum_params, output_root=output_root, _debug_params=_debug_params)
@@ -193,6 +193,9 @@ def set_params(cp=None, verbose=False, **params):
         cp = model.CAMBparams()
     else:
         assert isinstance(cp, model.CAMBparams), "cp should be an instance of CAMBparams"
+        if isinstance(cp.DarkEnergy, IDEQ) and params.get("dark_energy_model") in ("IDEQ", IDEQ):
+            # Re-selecting the same model should preserve its configured Q law, closure and sound speed.
+            del params["dark_energy_model"]
 
     used_params = set()
 
@@ -210,6 +213,8 @@ def set_params(cp=None, verbose=False, **params):
     do_set(cp.set_classes)
     ide = isinstance(cp.DarkEnergy, IDEExponential)
     if ide:
+        if "ide_perturbations" in params:
+            raise CAMBValueError("ide_perturbations applies only to IDEQ. IDEExponential evolves the scalar field")
         forbidden = {"H0", "omch2", "cosmomc_theta", "thetastar", "h"} & params.keys()
         if forbidden:
             raise CAMBError(f"IDEExponential derives {', '.join(sorted(forbidden))}; use V0_over_rho100 and omc_early")
@@ -272,9 +277,9 @@ def set_params(cp=None, verbose=False, **params):
                 setattr(obj, par, params[k])
             else:
                 raise CAMBUnknownArgumentError(f"Unrecognized parameter: {k}")
-    if ide:
+    if cp._has_coupled_cdm:
         if cp.NonLinear != model.NonLinear_none:
-            raise CAMBError("IDEExponential requires NonLinear_none")
+            raise CAMBError(f"{type(cp.DarkEnergy).__name__} requires NonLinear_none")
         cp.DoLateRadTruncation = False
     return cp
 
@@ -316,6 +321,8 @@ def get_valid_numerical_params(transfer_only=False, **class_names):
         if not f.startswith("_") and tp == ctypes.c_double:
             params.add(f)
     excluded = {
+        "ide_q_model",
+        "ide_perturbations",
         "max_eta_k_tensor",
         "max_eta_k",
         "neutrino_hierarchy",

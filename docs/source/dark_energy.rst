@@ -28,6 +28,10 @@ Dark Energy models
    :show-inheritance:
    :members:
 
+.. autoclass:: camb.dark_energy.IDEQ
+   :show-inheritance:
+   :members:
+
 .. autoclass:: camb.dark_energy.AxionEffectiveFluid
    :show-inheritance:
    :members:
