@@ -274,6 +274,7 @@
     procedure :: sound_horizon => CAMBdata_sound_horizon
     procedure :: sound_horizon_zArr => CAMBdata_sound_horizon_zArr
     procedure :: RedshiftAtTimeArr => CAMBdata_RedshiftAtTimeArr
+    procedure :: EarlyScaleFactor
     procedure :: BAO_D_v => CAMBdata_BAO_D_v
     procedure :: CosmomcTheta => CAMBdata_CosmomcTheta
     procedure :: get_lmax_lensed => CAMBdata_get_lmax_lensed
@@ -343,8 +344,7 @@
     logical WantReion, calling_again
     integer nu_i, actual_massless
     real(dl) nu_massless_degeneracy, neff_i, eta_k, h2, nu_perturb_accuracy, max_nu_mass
-    real(dl) grho100, resolved_h0, resolved_omch2, radiation_eq, eq_low, eq_high, eq_mid, eq_a
-    integer eq_iter
+    real(dl) grho100, resolved_h0, resolved_omch2
     real(dl), parameter :: massive_nu_transfer_q_boost_mass = 600._dl
     real(dl), parameter :: massive_nu_transfer_q_5point_mass = 4300._dl
     real(dl) zpeak, sigma_z, zpeakstart, zpeakend
@@ -396,7 +396,7 @@
         this%CP%MassiveNuMethod = Nu_trunc
     end if
 
-    if (this%CP%DarkEnergy%RequiresResolution() .and. .not. back_only) then
+    if (this%CP%DarkEnergy%HasCoupledCDM() .and. .not. back_only) then
         if (this%CP%omk /= 0._dl) &
             call GlobalError('IDE CMB requires exactly flat geometry (omk=0)', error_unsupported_params)
         if (.not. this%CP%WantScalars .or. this%CP%WantTensors .or. this%CP%WantVectors) &
@@ -473,7 +473,7 @@
         this%flat = (abs(this%CP%omk) <= OmegaKFlat)
         this%closed = this%CP%omk < -OmegaKFlat
 
-        if (this%CP%DarkEnergy%RequiresResolution() .and. this%CP%omk /= 0._dl) then
+        if (this%CP%DarkEnergy%HasCoupledCDM() .and. this%CP%omk /= 0._dl) then
             call GlobalError('IDE background requires exactly flat geometry (omk=0)', error_unsupported_params)
             if (present(error)) error = global_error_flag
             return
@@ -571,30 +571,12 @@
 
         this%fHe = this%CP%Yhe/(mass_ratio_He_H*(1.d0 - this%CP%Yhe)) ! n_He_tot / n_H_tot
 
-        radiation_eq = this%grhog + this%grhornomass + sum(this%grhormass(1:this%CP%Nu_mass_eigenstates))
-        if (this%CP%DarkEnergy%RequiresResolution()) then
-            ! Keep CAMB's z_eq convention of treating every neutrino as massless,
-            ! while using the actual coupled-CDM density at equality.
-            eq_low = 1e-20_dl
-            eq_high = 1._dl
-            if (this%grhob*eq_high + this%CP%DarkEnergy%CDMGrhoa4(eq_high, this%grhoc) <= radiation_eq .or. &
-                this%grhob*eq_low + this%CP%DarkEnergy%CDMGrhoa4(eq_low, this%grhoc) >= radiation_eq) then
-                call GlobalError('IDE matter-radiation equality is not bracketed', error_darkenergy)
+        if (.not. this%CP%DarkEnergy%HasCoupledCDM() .or. this%CP%DarkEnergy%RequiresResolution()) then
+            call set_equality()
+            if (global_error_flag /= 0) then
                 if (present(error)) error = global_error_flag
                 return
             end if
-            do eq_iter = 1, 100
-                eq_mid = (eq_low + eq_high)/2._dl
-                if (this%grhob*eq_mid + this%CP%DarkEnergy%CDMGrhoa4(eq_mid, this%grhoc) > radiation_eq) then
-                    eq_high = eq_mid
-                else
-                    eq_low = eq_mid
-                end if
-            end do
-            eq_a = (eq_low + eq_high)/2._dl
-            this%z_eq = 1._dl/eq_a - 1._dl
-        else
-            this%z_eq = (this%grhob + this%grhoc)/radiation_eq - 1._dl
         end if
 
         if (this%CP%omnuh2 /= 0) then
@@ -627,6 +609,14 @@
             this%nu_masses = 0
         end if
         call this%CP%DarkEnergy%Init(this)
+        if (global_error_flag /= 0) then
+            if (present(error)) error = global_error_flag
+            return
+        end if
+        if (this%CP%DarkEnergy%HasCoupledCDM() .and. .not. this%CP%DarkEnergy%RequiresResolution()) then
+            ! Fluids normalized today only have their two density tables after Init.
+            call set_equality()
+        end if
         if (global_error_flag == 0) this%tau0 = this%TimeOfz(0._dl)
         if (global_error_flag == 0) then
             this%DMt0 = this%curvature_radius*this%rofChi(this%tau0/this%curvature_radius)
@@ -713,7 +703,7 @@
             (this%CP%ombh2 + this%CP%omch2 + this%CP%omnuh2)/h2
         if (this%CP%DarkEnergy%RequiresResolution()) then
             write(*, '("H0 (derived)        = ",f9.4)') this%CP%H0
-        else
+        else if (.not. this%CP%DarkEnergy%HasCoupledCDM()) then
             write(*, '("100 theta (CosmoMC)  = ",f9.6)') 100*this%CosmomcTheta()
         end if
         if (this%CP%Num_Nu_massive > 0) then
@@ -728,6 +718,38 @@
             end do
         end if
     end if
+
+    contains
+
+    subroutine set_equality
+    real(dl) :: radiation_eq, eq_low, eq_high, eq_mid, eq_a
+    integer :: eq_iter
+
+    radiation_eq = this%grhog + this%grhornomass + sum(this%grhormass(1:this%CP%Nu_mass_eigenstates))
+    if (this%CP%DarkEnergy%HasCoupledCDM()) then
+        ! Keep CAMB's z_eq convention of treating every neutrino as massless,
+        ! while using the actual coupled-CDM density at equality.
+        eq_low = 1e-20_dl
+        eq_high = 1._dl
+        if (this%grhob*eq_high + this%CP%DarkEnergy%CDMGrhoa4(eq_high, this%grhoc) <= radiation_eq .or. &
+            this%grhob*eq_low + this%CP%DarkEnergy%CDMGrhoa4(eq_low, this%grhoc) >= radiation_eq) then
+            call GlobalError('IDE matter-radiation equality is not bracketed', error_darkenergy)
+            return
+        end if
+        do eq_iter = 1, 100
+            eq_mid = (eq_low + eq_high)/2._dl
+            if (this%grhob*eq_mid + this%CP%DarkEnergy%CDMGrhoa4(eq_mid, this%grhoc) > radiation_eq) then
+                eq_high = eq_mid
+            else
+                eq_low = eq_mid
+            end if
+        end do
+        eq_a = (eq_low + eq_high)/2._dl
+        this%z_eq = 1._dl/eq_a - 1._dl
+    else
+        this%z_eq = (this%grhob + this%grhoc)/radiation_eq - 1._dl
+    end if
+    end subroutine set_equality
 
     end subroutine CAMBdata_SetParams
 
@@ -1002,28 +1024,61 @@
 
     end subroutine CAMBdata_sound_horizon_zArr
 
+    real(dl) function EarlyScaleFactor(this, tau) result(a)
+    class(CAMBdata), intent(in) :: this
+    real(dl), intent(in) :: tau
+    real(dl) :: a_lower, a_upper, tau_at_a
+    integer :: i
+    ! The usual radiation/matter series assumes a constant a^3*rho_c. Invert the actual IDE tau(a).
+    a = 0._dl
+    if (tau <= 0._dl) return
+    if (this%ThermoData%ScaleFactorAtTime%n > 0 .and. tau > this%ThermoData%tauminn) then
+        a = this%ThermoData%ScaleFactorAtTime%Value(tau)
+        return
+    end if
+    a_lower = 0._dl
+    a_upper = max(tau*this%adotrad, 1.e-16_dl)
+    do i = 1, 64
+        if (this%DeltaTime(0._dl, a_upper, 1.e-10_dl) >= tau) exit
+        a_upper = min(1._dl, 2._dl*a_upper)
+    end do
+    do i = 1, 50
+        a = 0.5_dl*(a_lower + a_upper)
+        tau_at_a = this%DeltaTime(0._dl, a, 1.e-10_dl)
+        if (tau_at_a < tau) then
+            a_lower = a
+        else
+            a_upper = a
+        end if
+        if (abs(tau_at_a - tau) < 1.e-8_dl*tau) exit
+    end do
+    end function EarlyScaleFactor
+
     subroutine CAMBdata_RedshiftAtTimeArr(this, arr, tau, n)
     class(CAMBdata) :: this
     integer, intent(in) :: n
     real(dl), intent(out) :: arr(n)
     real(dl), intent(in) :: tau(n)
     integer i
-    real(dl) om, grhoc_early, a_init
+    real(dl) om, grhoc_early
+    logical :: exact_early
 
     if (this%ThermoData%ScaleFactorAtTime%n == 0) &
         call GlobalError('RedshiftAtTimeArr: background history not calculated', error_unsupported_params)
     if (global_error_flag /= 0) return
+    exact_early = this%CP%DarkEnergy%UsesExactEarlyExpansion()
     grhoc_early = this%grhoc
-    if (this%CP%DarkEnergy%RequiresResolution()) then
-        a_init = this%CP%DarkEnergy%InitialScaleFactor()
-        grhoc_early = this%CP%DarkEnergy%CDMGrhoa4(a_init, this%grhoc)/a_init
-    end if
+    if (this%CP%DarkEnergy%HasCoupledCDM()) grhoc_early = this%CP%DarkEnergy%EarlyCDMGrhoa3(this%grhoc)
     om = (this%grhob + grhoc_early)/ &
         sqrt(3*(this%grhog + sum(this%grhormass(1:this%CP%Nu_mass_eigenstates)) + this%grhornomass))
     !$OMP PARALLEL DO DEFAULT(SHARED), PRIVATE(i), IF(n >= redshift_arr_omp_min_n)
     do i = 1, n
         if (tau(i) < this%ThermoData%tauminn*1.1) then
-            arr(i) = 1/(this%adotrad*tau(i)*(1 + om*tau(i)/4)) - 1
+            if (exact_early) then
+                arr(i) = 1/this%EarlyScaleFactor(tau(i)) - 1
+            else
+                arr(i) = 1/(this%adotrad*tau(i)*(1 + om*tau(i)/4)) - 1
+            end if
         else
             arr(i) = 1/this%ThermoData%ScaleFactorAtTime%Value(tau(i)) - 1
         end if
@@ -1066,7 +1121,7 @@
     real(dl) CAMBdata_CosmomcTheta
     real(dl) ombh2, omdmh2
 
-    if (this%CP%DarkEnergy%RequiresResolution()) then
+    if (this%CP%DarkEnergy%HasCoupledCDM()) then
         call GlobalError('CosmomcTheta approximation is unavailable for IDE backgrounds', error_unsupported_params)
         CAMBdata_CosmomcTheta = 0._dl
         return
@@ -1324,8 +1379,7 @@
         call this%CP%DarkEnergy%BackgroundDensityAndPressure(1._dl, a(i), grhov_t(i), w(i))
     end do
     if (this%CP%DarkEnergy%RequiresResolution()) then
-        ! The IDE model returns the absolute scalar density, whereas this
-        ! interface promises the density normalized to its value today.
+        ! The exponential model returns the absolute density; fluid models honor the input normalization.
         grhov_t = grhov_t/(this%grhov*a**2)
     else
         grhov_t = grhov_t/a**2
@@ -2080,10 +2134,10 @@
     real(dl) tau, a, a2
     real(dl) adot, fe, thomc0
     real(dl) dtbdla, vfi, cf1, maxvis, vis, z_scale
-    integer ncount, i, j1, iv, ns, root_iter
+    integer ncount, i, j1, iv, ns
     real(dl), allocatable :: spline_data(:)
     real(dl) last_dotmu, om
-    real(dl) a_verydom, verydom_threshold, a_lower, a_upper, tau_at_a
+    real(dl) a_verydom, verydom_threshold
     real(dl) awin_lens1p, awin_lens2p, dwing_lens, rs, DA
     real(dl) da_lin ! linear scale factor step used when inverting tau(a)
     real(dl) a_eq, rs_eq, tau_eq, rstar
@@ -2174,25 +2228,8 @@
             end if
         end associate
     end do
-    if (CP%DarkEnergy%RequiresResolution()) then
-        ! The analytic radiation/matter inversion uses present-day CDM scaling. Invert the actual IDE tau(a).
-        a0 = this%tauminn*State%adotrad
-        a_lower = 0._dl
-        a_upper = max(a0, 1.e-16_dl)
-        do root_iter = 1, 64
-            if (State%DeltaTime(0._dl, a_upper, 1.e-10_dl) >= this%tauminn) exit
-            a_upper = min(1._dl, 2._dl*a_upper)
-        end do
-        do root_iter = 1, 50
-            a0 = 0.5_dl*(a_lower + a_upper)
-            tau_at_a = State%DeltaTime(0._dl, a0, 1.e-10_dl)
-            if (tau_at_a < this%tauminn) then
-                a_lower = a0
-            else
-                a_upper = a0
-            end if
-            if (abs(tau_at_a - this%tauminn) < 1.e-8_dl*this%tauminn) exit
-        end do
+    if (CP%DarkEnergy%HasCoupledCDM()) then
+        a0 = State%EarlyScaleFactor(this%tauminn)
     else
         om = (State%grhob + State%grhoc)/ &
             sqrt(3*(State%grhog + sum(State%grhormass(1:CP%Nu_mass_eigenstates)) + State%grhornomass))
@@ -2233,7 +2270,7 @@
 
     this%matter_verydom_tau = 0
     verydom_threshold = 5._dl*CP%Accuracy%AccuracyBoost*CP%Accuracy%TimeSwitchBoost
-    if (.not. CP%DarkEnergy%RequiresResolution()) then
+    if (.not. CP%DarkEnergy%HasCoupledCDM()) then
         a_verydom = verydom_threshold*(State%grhog + State%grhornomass)/(State%grhoc + State%grhob)
     end if
     if (CP%Reion%Reionization) then
@@ -2270,7 +2307,7 @@
     call this%ScaleFactorAtTime%Init(scale_factors, dt)
     call this%ScaleFactorAtTime%IntegralArray(times(2), first_index=2)
     times(1) = this%tauminn
-    if (CP%DarkEnergy%RequiresResolution()) then
+    if (CP%DarkEnergy%HasCoupledCDM()) then
         times(2:) = times(2:) + State%DeltaTime(0._dl, scale_factors(2), 1.e-10_dl)
     else
         times(2:) = times(2:) + 2*(sqrt(1 + om*scale_factors(2)/State%adotrad) - 1)/om
@@ -2301,7 +2338,7 @@
         adot = 1/dtauda(State, a)
         this%adot(i) = adot
         if (this%matter_verydom_tau == 0._dl) then
-            if (CP%DarkEnergy%RequiresResolution()) then
+            if (CP%DarkEnergy%HasCoupledCDM()) then
                 if (State%grhob*a + CP%DarkEnergy%CDMGrhoa4(a, State%grhoc) > &
                     verydom_threshold*(State%grhog + State%grhornomass)) this%matter_verydom_tau = tau
             else if (a > a_verydom) then

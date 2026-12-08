@@ -1199,7 +1199,7 @@
     if (CP%Transfer%high_precision) atol = atol/100
 
     ind = 1
-    call initial(EV, y, tau)
+    call initial(EV, y, tau, State%transfer_times(State%num_transfer_redshifts))
     if (global_error_flag /= 0) return
 
     do i = 1, State%num_transfer_redshifts

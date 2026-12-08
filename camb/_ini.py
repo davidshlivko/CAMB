@@ -181,6 +181,12 @@ def _update_ini_state_from_params(params: model.CAMBparams, state: CambIniFile) 
 
 def _roundtrip_expected_params(params: model.CAMBparams) -> model.CAMBparams:
     expected = params.copy()
+    if isinstance(expected.DarkEnergy, model.IDEQCD):
+        # A resolved background stores today's derived densities. The input INI
+        # stores the initial physical parameters from which CAMB recovers them.
+        expected.H0 = expected.omch2 = math.nan
+        if expected.Reion.use_optical_depth:
+            expected.Reion.redshift = type(expected.Reion)().redshift
     if not expected.WantCls:
         defaults = model.CAMBparams()
         expected.WantScalars = False
@@ -219,6 +225,8 @@ def _roundtrip_mismatch(actual, expected, path: str = "params") -> str | None:
         and not isinstance(actual, (bool, numbers.Integral))
         and not isinstance(expected, (bool, numbers.Integral))
     ):
+        if path in {"params.H0", "params.omch2"} and math.isnan(actual) and math.isnan(expected):
+            return None
         if path in _roundtrip_float_tolerance_paths:
             if not math.isclose(float(actual), float(expected), rel_tol=1e-12, abs_tol=1e-14):
                 return f"{path} differs: {actual!r} != {expected!r}"

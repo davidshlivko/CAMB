@@ -48,6 +48,8 @@
     procedure, nopass :: PythonClass => TIDEExponential_PythonClass
     procedure, nopass :: SelfPointer => TIDEExponential_SelfPointer
     procedure, private :: EvolveLogA => TIDEExponential_EvolveLogA
+    procedure :: MassAndPotential
+    procedure :: InitialField
     procedure, private :: TermsAtA => TIDEExponential_TermsAtA
     procedure, private :: FieldAtA => TIDEExponential_FieldAtA
     end type TIDEExponential
@@ -86,7 +88,7 @@
         .not. ieee_is_finite(this%a_init) .or. this%a_init <= 0._dl .or. this%a_init >= 1._dl .or. &
         .not. ieee_is_finite(this%integrate_tol) .or. this%integrate_tol <= 0._dl .or. &
         this%history_points < 16) then
-        call GlobalError('IDE exponential: invalid input parameters', error_darkenergy)
+        call GlobalError('Scalar IDE: invalid input parameters', error_darkenergy)
         return
     end if
 
@@ -99,7 +101,7 @@
         this%nu_grho = State%grhormass
         this%nu_mass = State%nu_masses
     class default
-        call GlobalError('IDE exponential: expected CAMBdata', error_darkenergy)
+        call GlobalError('Scalar IDE: expected CAMBdata', error_darkenergy)
         return
     end select
 
@@ -107,7 +109,7 @@
         .not. ieee_is_finite(this%grhob0) .or. any(.not. ieee_is_finite(this%nu_grho)) .or. &
         any(.not. ieee_is_finite(this%nu_mass)) .or. this%grhog0 <= 0._dl .or. this%grhob0 <= 0._dl .or. &
         this%grhornomass0 < 0._dl .or. any(this%nu_grho < 0._dl) .or. any(this%nu_mass < 0._dl)) then
-        call GlobalError('IDE exponential: invalid uncoupled background density', error_darkenergy)
+        call GlobalError('Scalar IDE: invalid uncoupled background density', error_darkenergy)
         return
     end if
 
@@ -116,8 +118,7 @@
     allocate(this%phi_table(this%history_points), this%u_table(this%history_points), &
         this%du_table(this%history_points))
 
-    ! Initial conditions are phi(a_init)=0 and dphi/dlog(a)=0.
-    y = 0._dl
+    y = [this%InitialField(), 0._dl]
     loga = this%log_a_init
     rk_settings%reuse_first_derivative = .true.
     ind = 1
@@ -135,7 +136,7 @@
             this%integrate_tol, ind, rk_settings, NumEqs, w)
         if (ind < 0 .or. global_error_flag /= 0) then
             if (global_error_flag == 0) &
-                call GlobalError('IDE exponential: scalar integration failed', error_darkenergy)
+                call GlobalError('Scalar IDE: scalar integration failed', error_darkenergy)
             return
         end if
     end do
@@ -143,12 +144,12 @@
     call this%TermsAtA(1._dl, y(1), grho_base, grho_v, grho_c, grho_plusp)
     if (global_error_flag /= 0) return
     if (y(2)**2 >= 6._dl) then
-        call GlobalError('IDE exponential: non-positive Friedmann denominator', error_darkenergy)
+        call GlobalError('Scalar IDE: non-positive Friedmann denominator', error_darkenergy)
         return
     end if
     grho_total = grho_base/(1._dl - y(2)**2/6._dl)
     if (.not. ieee_is_finite(grho_total) .or. grho_total <= 0._dl) then
-        call GlobalError('IDE exponential: invalid present-day expansion', error_darkenergy)
+        call GlobalError('Scalar IDE: invalid present-day expansion', error_darkenergy)
         return
     end if
     H0 = 100._dl*sqrt(grho_total/grho100)
@@ -164,7 +165,7 @@
     this%is_cosmological_constant = .false.
     this%num_perturb_equations = 2
     if (.not. allocated(this%phi_table)) &
-        call GlobalError('IDE exponential: background was not resolved', error_darkenergy)
+        call GlobalError('Scalar IDE: background was not resolved', error_darkenergy)
     if (global_error_flag /= 0) return
 
     select type (State)
@@ -175,12 +176,31 @@
         grho_total = grho_base/(1._dl - u**2/6._dl)
         grho_phi = grho_v + grho_total*u**2/6._dl
         if (abs(grho_phi - State%grhov) > 1e-8_dl*grho_total) &
-            call GlobalError('IDE exponential: scalar density does not close at a=1', error_darkenergy)
+            call GlobalError('Scalar IDE: scalar density does not close at a=1', error_darkenergy)
     class default
-        call GlobalError('IDE exponential: expected CAMBdata', error_darkenergy)
+        call GlobalError('Scalar IDE: expected CAMBdata', error_darkenergy)
     end select
 
     end subroutine TIDEExponential_Init
+
+    ! Field-dependent CDM mass relative to its initial value, logarithmic mass slopes,
+    ! and the dimensionless potential and its derivatives with respect to phi/Mpl.
+    subroutine MassAndPotential(this, phi, mass, alpha, dalpha, v, vp, vpp)
+    class(TIDEExponential), intent(in) :: this
+    real(dl), intent(in) :: phi
+    real(dl), intent(out) :: mass, alpha, dalpha, v, vp, vpp
+    mass = exp(-this%beta*phi)
+    alpha = -this%beta
+    dalpha = 0._dl
+    v = exp(-this%lam*phi)
+    vp = -this%lam*v
+    vpp = this%lam**2*v
+    end subroutine MassAndPotential
+
+    real(dl) function InitialField(this)
+    class(TIDEExponential), intent(in) :: this
+    InitialField = 0._dl
+    end function InitialField
 
     subroutine TIDEExponential_EvolveLogA(this, num, loga, y, yprime)
     class(TIDEExponential), intent(in) :: this
@@ -189,10 +209,12 @@
     real(dl), intent(out) :: yprime(num)
     real(dl) :: a, grho_base, grho_v, grho_c, grho_plusp, grho_total, epsilon
 
+    real(dl) :: mass, alpha, dalpha, v, vp, vpp
+
     yprime = 0._dl
     if (global_error_flag /= 0) return
     if (any(.not. ieee_is_finite(y)) .or. y(2)**2 >= 6._dl) then
-        call GlobalError('IDE exponential: scalar trajectory left physical domain', error_darkenergy)
+        call GlobalError('Scalar IDE: scalar trajectory left physical domain', error_darkenergy)
         return
     end if
 
@@ -202,10 +224,11 @@
     grho_total = grho_base/(1._dl - y(2)**2/6._dl)
     epsilon = 1.5_dl*grho_plusp/grho_total + 0.5_dl*y(2)**2
     yprime(1) = y(2)
-    yprime(2) = -(3._dl - epsilon)*y(2) + 3._dl*(this%lam*grho_v + this%beta*grho_c)/grho_total
+    call this%MassAndPotential(y(1), mass, alpha, dalpha, v, vp, vpp)
+    yprime(2) = -(3._dl - epsilon)*y(2) - 3*(grho100*this%V0_over_rho100*a**4*vp + alpha*grho_c)/grho_total
 
     if (any(.not. ieee_is_finite(yprime))) &
-        call GlobalError('IDE exponential: non-finite scalar derivative', error_darkenergy)
+        call GlobalError('Scalar IDE: non-finite scalar derivative', error_darkenergy)
 
     end subroutine TIDEExponential_EvolveLogA
 
@@ -216,10 +239,13 @@
     real(dl) :: grho_rad, grho_b, grho_nu, grho_pnu, rhonu, pnu
     integer :: i
 
+    real(dl) :: mass, alpha, dalpha, v, vp, vpp
+
+    call this%MassAndPotential(phi, mass, alpha, dalpha, v, vp, vpp)
     grho_rad = this%grhog0 + this%grhornomass0
     grho_b = this%grhob0*a
-    grho_c = grho100*this%omc_early*a*exp(-this%beta*phi)
-    grho_v = grho100*this%V0_over_rho100*a**4*exp(-this%lam*phi)
+    grho_c = grho100*this%omc_early*a*mass
+    grho_v = grho100*this%V0_over_rho100*a**4*v
     grho_nu = 0._dl
     grho_pnu = 0._dl
     do i = 1, size(this%nu_grho)
@@ -231,13 +257,12 @@
     grho_base = grho_rad + grho_b + grho_c + grho_nu + grho_v
     grho_plusp = (4._dl/3._dl)*grho_rad + grho_b + grho_c + grho_nu + grho_pnu
 
-    ! These a^4-weighted contributions may vanish exactly at a=0, but must be
-    ! strictly positive on the forward integration interval.
+    ! CDM must stay positive for a > 0. The axion vacuum potential can pass through zero.
     if (.not. ieee_is_finite(grho_base) .or. grho_base <= 0._dl .or. &
         .not. ieee_is_finite(grho_c) .or. grho_c < 0._dl .or. (a > 0._dl .and. grho_c == 0._dl) .or. &
-        .not. ieee_is_finite(grho_v) .or. grho_v < 0._dl .or. (a > 0._dl .and. grho_v == 0._dl) .or. &
+        .not. ieee_is_finite(grho_v) .or. grho_v < 0._dl .or. &
         .not. ieee_is_finite(grho_plusp)) &
-        call GlobalError('IDE exponential: non-finite or non-positive density', error_darkenergy)
+        call GlobalError('Scalar IDE: non-finite or non-positive density', error_darkenergy)
 
     end subroutine TIDEExponential_TermsAtA
 
@@ -248,10 +273,10 @@
     real(dl) :: x, s, s2, s3, h, h00, h10, h01, h11
     integer :: i
 
-    phi = 0._dl
+    phi = this%InitialField()
     u = 0._dl
     if (.not. allocated(this%phi_table)) then
-        call GlobalError('IDE exponential: background history unavailable', error_darkenergy)
+        call GlobalError('Scalar IDE: background history unavailable', error_darkenergy)
         return
     end if
     if (a <= this%a_init) return
@@ -294,10 +319,15 @@
 
     end function TIDEExponential_InitialScaleFactor
 
-    real(dl) function TIDEExponential_CouplingBeta(this)
+    real(dl) function TIDEExponential_CouplingBeta(this, phi, dbeta_dphi)
     class(TIDEExponential), intent(in) :: this
 
-    TIDEExponential_CouplingBeta = this%beta
+    real(dl), intent(in) :: phi
+    real(dl), intent(out), optional :: dbeta_dphi
+    real(dl) :: mass, alpha, dalpha, v, vp, vpp
+    call this%MassAndPotential(phi, mass, alpha, dalpha, v, vp, vpp)
+    TIDEExponential_CouplingBeta = -alpha
+    if (present(dbeta_dphi)) dbeta_dphi = -dalpha
 
     end function TIDEExponential_CouplingBeta
 
@@ -314,13 +344,13 @@
     call this%FieldAtA(a, phi, u)
     if (global_error_flag /= 0) return
     if (.not. ieee_is_finite(phi) .or. .not. ieee_is_finite(u) .or. u**2 >= 6._dl) then
-        call GlobalError('IDE exponential: invalid interpolated scalar trajectory', error_darkenergy)
+        call GlobalError('Scalar IDE: invalid interpolated scalar trajectory', error_darkenergy)
         return
     end if
     if (u == 0._dl) return
     if (present(adotoa)) then
         if (.not. ieee_is_finite(adotoa) .or. adotoa <= 0._dl) then
-            call GlobalError('IDE exponential: invalid conformal Hubble rate', error_darkenergy)
+            call GlobalError('Scalar IDE: invalid conformal Hubble rate', error_darkenergy)
             return
         end if
         phidot = u*adotoa
@@ -338,7 +368,7 @@
     real(dl), intent(in) :: a, grhoc_t, delta_c
 
     ! grhoc_t is kappa*a**2*rho_c; delta_c includes the perturbation of the CDM mass.
-    TIDEExponential_CoupledFieldSource = this%beta*grhoc_t*delta_c
+    TIDEExponential_CoupledFieldSource = this%CouplingBeta(this%PhiAtA(a))*grhoc_t*delta_c
 
     end function TIDEExponential_CoupledFieldSource
 
@@ -349,13 +379,13 @@
 
     TIDEExponential_ExpansionLogSlope = 0._dl
     if (a <= 0._dl) then
-        call GlobalError('IDE exponential: scale factor must be positive', error_darkenergy)
+        call GlobalError('Scalar IDE: scale factor must be positive', error_darkenergy)
         return
     end if
     call this%FieldAtA(a, phi, u)
     if (global_error_flag /= 0) return
     if (.not. ieee_is_finite(phi) .or. .not. ieee_is_finite(u) .or. u**2 >= 6._dl) then
-        call GlobalError('IDE exponential: invalid interpolated scalar trajectory', error_darkenergy)
+        call GlobalError('Scalar IDE: invalid interpolated scalar trajectory', error_darkenergy)
         return
     end if
     call this%TermsAtA(a, phi, grho_base, grho_v, grho_c, grho_plusp)
@@ -369,14 +399,16 @@
     class(TIDEExponential), intent(in) :: this
     real(dl), intent(in) :: a
     real(dl) :: phi
+    real(dl) :: mass, alpha, dalpha, v, vp, vpp
 
     if (a <= 0._dl) then
-        call GlobalError('IDE exponential: scale factor must be positive', error_darkenergy)
+        call GlobalError('Scalar IDE: scale factor must be positive', error_darkenergy)
         TIDEExponential_RhoCOverRho100 = 0._dl
         return
     end if
     phi = this%PhiAtA(a)
-    TIDEExponential_RhoCOverRho100 = this%omc_early*exp(-this%beta*phi)/a**3
+    call this%MassAndPotential(phi, mass, alpha, dalpha, v, vp, vpp)
+    TIDEExponential_RhoCOverRho100 = this%omc_early*mass/a**3
 
     end function TIDEExponential_RhoCOverRho100
 
@@ -384,9 +416,11 @@
     class(TIDEExponential), intent(in) :: this
     real(dl), intent(in) :: a, grhoc0
     real(dl) :: phi
+    real(dl) :: mass, alpha, dalpha, v, vp, vpp
 
     phi = this%PhiAtA(a)
-    TIDEExponential_CDMGrhoa4 = grho100*this%omc_early*a*exp(-this%beta*phi)
+    call this%MassAndPotential(phi, mass, alpha, dalpha, v, vp, vpp)
+    TIDEExponential_CDMGrhoa4 = grho100*this%omc_early*a*mass
 
     end function TIDEExponential_CDMGrhoa4
 
@@ -431,6 +465,7 @@
     real(dl), intent(inout) :: ayprime(*)
     integer, intent(in) :: w_ix
     real(dl) :: phi, phidot, potential
+    real(dl) :: mass, alpha, dalpha, v, vp, vpp
 
     call this%ScalarBackgroundAtA(a, phi, phidot, adotoa)
     if (global_error_flag /= 0) then
@@ -438,8 +473,9 @@
         dgqe = 0._dl
         return
     end if
-    potential = grho100*this%V0_over_rho100*exp(-this%lam*phi)
-    dgrhoe = phidot*ay(w_ix + 1) - this%lam*a**2*potential*ay(w_ix)
+    call this%MassAndPotential(phi, mass, alpha, dalpha, v, vp, vpp)
+    potential = grho100*this%V0_over_rho100
+    dgrhoe = phidot*ay(w_ix + 1) + vp*a**2*potential*ay(w_ix)
     dgqe = k*phidot*ay(w_ix)
 
     end subroutine TIDEExponential_PerturbedStressEnergy
@@ -450,6 +486,7 @@
     real(dl), intent(in) :: a, adotoa, k, z, y(:), w
     integer, intent(in) :: w_ix
     real(dl) :: phi, phidot, potential
+    real(dl) :: mass, alpha, dalpha, v, vp, vpp
 
     ! The two variables are delta_phi and its conformal-time derivative. The CDM
     ! density source is added by the scalar equations after this homogeneous part.
@@ -458,10 +495,11 @@
         ayprime(w_ix:w_ix + 1) = 0._dl
         return
     end if
-    potential = grho100*this%V0_over_rho100*exp(-this%lam*phi)
+    call this%MassAndPotential(phi, mass, alpha, dalpha, v, vp, vpp)
+    potential = grho100*this%V0_over_rho100
     ayprime(w_ix) = y(w_ix + 1)
     ayprime(w_ix + 1) = -2._dl*adotoa*y(w_ix + 1) - k*z*phidot - &
-        (k**2 + a**2*this%lam**2*potential)*y(w_ix)
+        (k**2 + a**2*vpp*potential)*y(w_ix)
 
     end subroutine TIDEExponential_PerturbationEvolve
 

@@ -12,6 +12,9 @@
     contains
     procedure :: Init
     procedure :: RequiresResolution
+    procedure :: HasCoupledCDM
+    procedure :: UsesExactEarlyExpansion
+    procedure :: EarlyCDMGrhoa3
     procedure :: ResolveBackground
     procedure :: CDMGrhoa4
     procedure :: PhiAtA
@@ -99,6 +102,29 @@
 
     end function RequiresResolution
 
+    logical function HasCoupledCDM(this)
+    class(TDarkEnergyModel), intent(in) :: this
+
+    HasCoupledCDM = this%RequiresResolution()
+
+    end function HasCoupledCDM
+
+    logical function UsesExactEarlyExpansion(this)
+    class(TDarkEnergyModel), intent(in) :: this
+    UsesExactEarlyExpansion = .false.
+    end function UsesExactEarlyExpansion
+
+    real(dl) function EarlyCDMGrhoa3(this, grhoc0)
+    class(TDarkEnergyModel), intent(in) :: this
+    real(dl), intent(in) :: grhoc0
+    real(dl) :: a
+
+    a = this%InitialScaleFactor()
+    if (a <= 0._dl) a = 1.e-12_dl
+    EarlyCDMGrhoa3 = this%CDMGrhoa4(a, grhoc0)/a
+
+    end function EarlyCDMGrhoa3
+
     subroutine ResolveBackground(this, State, H0, omch2)
     use classes
     class(TDarkEnergyModel), intent(inout) :: this
@@ -133,10 +159,13 @@
 
     end function InitialScaleFactor
 
-    real(dl) function CouplingBeta(this)
+    real(dl) function CouplingBeta(this, phi, dbeta_dphi)
     class(TDarkEnergyModel), intent(in) :: this
 
+    real(dl), intent(in) :: phi
+    real(dl), intent(out), optional :: dbeta_dphi
     CouplingBeta = 0._dl
+    if (present(dbeta_dphi)) dbeta_dphi = 0._dl
 
     end function CouplingBeta
 

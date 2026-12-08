@@ -368,6 +368,9 @@
     use SPkNonLinear, only: TSPkNonLinear
     use DarkEnergyFluid
     use DarkEnergyPPF
+    use DarkEnergyIDEQ, only: TIDEQ
+    use DarkEnergyIDEQCD, only: TIDEQCD
+    use, intrinsic :: ieee_arithmetic, only: ieee_value, ieee_quiet_nan
     use Quintessence
     use results
 #ifdef COSMOREC
@@ -551,11 +554,23 @@
 
     ! Read initial parameters.
     DarkEneryModel = UpperCase(Ini%Read_String_Default('dark_energy_model', 'fluid'))
+    if (Ini%HasKey('ide-perturbations')) then
+        ErrMsg = 'Use ide_perturbations (with an underscore) for IDEQ'
+        return
+    end if
+    if (Ini%HasKey('ide_perturbations') .and. DarkEneryModel /= 'IDEQ') then
+        ErrMsg = 'ide_perturbations is specific to dark_energy_model = IDEQ'
+        return
+    end if
     if (allocated(P%DarkEnergy)) deallocate(P%DarkEnergy)
     if (DarkEneryModel == 'FLUID') then
         allocate(TDarkEnergyFluid :: P%DarkEnergy)
     else if (DarkEneryModel == 'PPF') then
         allocate(TDarkEnergyPPF :: P%DarkEnergy)
+    else if (DarkEneryModel == 'IDEQCD') then
+        allocate(TIDEQCD :: P%DarkEnergy)
+    else if (DarkEneryModel == 'IDEQ') then
+        allocate(TIDEQ :: P%DarkEnergy)
     else if (DarkEneryModel == 'AXIONEFFECTIVEFLUID') then
         allocate(TAxionEffectiveFluid :: P%DarkEnergy)
     else if (DarkEneryModel == 'EARLYQUINTESSENCE') then
@@ -567,6 +582,10 @@
     call P%DarkEnergy%ReadParams(Ini)
 
     RecombinationModel = UpperCase(Ini%Read_String_Default('recombination_model', 'Recfast'))
+    if (P%DarkEnergy%HasCoupledCDM() .and. RecombinationModel /= 'RECFAST') then
+        ErrMsg = 'Coupled CDM thermal evolution requires RECFAST'
+        return
+    end if
     if (RecombinationModel == 'COSMOREC') then
 #ifdef COSMOREC
         deallocate(P%Recomb)
@@ -598,7 +617,13 @@
     has_thetastar = Ini%HasKey('thetastar')
     has_cosmomc_theta = Ini%HasKey('cosmomc_theta')
     num_theta_inputs = merge(1, 0, has_hubble) + merge(1, 0, has_thetastar) + merge(1, 0, has_cosmomc_theta)
-    if (num_theta_inputs > 1) then
+    if (DarkEneryModel == 'IDEQCD') then
+        if (num_theta_inputs /= 0 .or. Ini%HasKey('omch2')) then
+            ErrMsg = 'IDEQCD derives hubble and omch2 from omc_early and V0_over_rho100'
+            return
+        end if
+        P%H0 = ieee_value(0._dl, ieee_quiet_nan)
+    else if (num_theta_inputs > 1) then
         ErrMsg = 'Can only set one of hubble, thetastar, cosmomc_theta'
         return
     else if (num_theta_inputs == 0) then
@@ -614,7 +639,11 @@
 
     if (Ini%Read_Logical('use_physical', .true.)) then
         P%ombh2 = Ini%Read_Double('ombh2')
-        P%omch2 = Ini%Read_Double('omch2')
+        if (DarkEneryModel == 'IDEQCD') then
+            P%omch2 = ieee_value(0._dl, ieee_quiet_nan)
+        else
+            P%omch2 = Ini%Read_Double('omch2')
+        end if
         P%omnuh2 = Ini%Read_Double('omnuh2')
         P%omk = Ini%Read_Double('omk')
     else
@@ -760,7 +789,7 @@
         P%DoLateRadTruncation = Ini%Read_Logical('do_late_rad_trunction', .true.)
         if (Ini%HasKey('do_late_rad_truncation')) error stop 'check do_late_rad_xxxx'
     else
-        P%DoLateRadTruncation = Ini%Read_Logical('do_late_rad_truncation', .true.)
+        P%DoLateRadTruncation = Ini%Read_Logical('do_late_rad_truncation', DarkEneryModel /= 'IDEQCD')
     end if
     P%MassiveNuMethod = Ini%Read_Int('massive_nu_approx', Nu_best)
 

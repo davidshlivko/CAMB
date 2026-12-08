@@ -1,4 +1,5 @@
 from ctypes import POINTER, byref, c_bool, c_double, c_int
+from typing import ClassVar
 
 from .baseconfig import (
     AllocatableArrayDouble,
@@ -7,6 +8,7 @@ from .baseconfig import (
     F2003Class,
     f_pointer,
     fortran_class,
+    lib_import,
     np,
     numpy_1d,
 )
@@ -147,6 +149,131 @@ class DarkEnergyPPF(DarkEnergyEqnOfState):
     _fortran_class_module_ = "DarkEnergyPPF"
     _fortran_class_name_ = "TDarkEnergyPPF"
     _ini_name = "ppf"
+
+
+@fortran_class
+class IDEQ(DarkEnergyEqnOfState):
+    r"""Interacting CDM and CPL dark energy with PPF or rest-frame fluid perturbations.
+
+    The transfer follows the CDM four-velocity, with positive Q transferring energy to DE.
+    The `h_` laws use the full Hubble rate, homogeneous in CDM-comoving synchronous gauge.
+    The `hd_` laws use :math:`H_d^2=8\pi G(\rho_c+\rho_{\rm de})/3` and perturb both densities.
+    Use today's H0 and omch2 as cosmological inputs.
+    """
+
+    _fortran_class_module_ = "DarkEnergyIDEQ"
+    _fortran_class_name_ = "TIDEQ"
+    _ini_name = "IDEQ"
+    _q_models: ClassVar[dict[str, int]] = {"hd_rho_de": 1, "h_rho_de": 2, "h_rho_c": 3, "hd_rho_c": 4}
+    _closures: ClassVar[dict[str, int]] = {"ppf": 1, "fluid": 2}
+
+    def __init__(self, **kwargs):
+        super().__init__()
+        self.w = -0.9
+        self.set_params(**kwargs)
+
+    @property
+    def xi(self):
+        value = c_double()
+        _ideq_get_xi(byref(self), byref(value))
+        return value.value
+
+    @xi.setter
+    def xi(self, value):
+        _ideq_set_xi(byref(self), byref(c_double(value)))
+
+    @staticmethod
+    def _selector_index(key, name, choices):
+        if name not in choices:
+            raise CAMBValueError(f"Unknown {key} {name!r}. Available choices: {', '.join(choices)}")
+        return c_int(choices[name])
+
+    @property
+    def ide_q_model(self):
+        index = c_int()
+        _ideq_get_q_model(byref(self), byref(index))
+        return next(name for name, value in self._q_models.items() if value == index.value)
+
+    @ide_q_model.setter
+    def ide_q_model(self, name):
+        index = self._selector_index("ide_q_model", name, self._q_models)
+        _ideq_set_q_model(byref(self), byref(index))
+
+    @property
+    def ide_perturbations(self):
+        index = c_int()
+        _ideq_get_perturbations(byref(self), byref(index))
+        return next(name for name, value in self._closures.items() if value == index.value)
+
+    @ide_perturbations.setter
+    def ide_perturbations(self, name):
+        index = self._selector_index("ide_perturbations", name, self._closures)
+        _ideq_set_perturbations(byref(self), byref(index))
+
+    def set_params(self, w=None, wa=None, xi=None, ide_q_model=None, ide_perturbations=None, cs2=None):
+        """Update the equation of state, interaction, and perturbation closure.
+
+        :param ide_q_model: "hd_rho_de" (default), "h_rho_de", "h_rho_c", or "hd_rho_c"
+        :param ide_perturbations: "ppf" (default) or "fluid"
+        :param cs2: DE rest-frame sound speed squared for fluid perturbations (default 1)
+        """
+        w = self.w if w is None else w
+        wa = self.wa if wa is None else wa
+        xi = self.xi if xi is None else xi
+        cs2 = self.cs2 if cs2 is None else cs2
+        closure = self.ide_perturbations if ide_perturbations is None else ide_perturbations
+        if not np.all(np.isfinite([w, wa, xi])) or w + wa > 0:
+            raise CAMBValueError("IDEQ requires finite w, wa, xi and w + wa <= 0")
+        vacuum = w == -1 and wa == 0
+        if xi != 0 and vacuum:
+            raise CAMBValueError("IDEQ requires evolving or non-vacuum DE for nonzero xi")
+        if closure == "ppf" and cs2 != 1:
+            raise CAMBValueError("IDEQ uses cs2=1 for the PPF transition scale")
+        if closure == "fluid":
+            if not np.isfinite(cs2) or not 0 <= cs2 <= 1:
+                raise CAMBValueError("IDEQ fluid perturbations require 0 <= cs2 <= 1")
+            if not vacuum and min(w, w + wa) <= -1 <= max(w, w + wa):
+                raise CAMBValueError(
+                    "IDEQ fluid perturbations require w(a) to stay on one side of -1. "
+                    "Use ide_perturbations='ppf' for histories touching or crossing -1"
+                )
+        closure_index = self._selector_index("ide_perturbations", closure, self._closures)
+        if ide_q_model is not None:
+            self.ide_q_model = ide_q_model
+        _ideq_set_perturbations(byref(self), byref(closure_index))
+        self.w, self.wa, self.xi, self.cs2 = w, wa, xi, cs2
+        return self
+
+    def set_w_a_table(self, a, w):
+        raise CAMBValueError("IDEQ uses the CPL equation of state")
+
+    def write_ini(self, state):
+        super().write_ini(state)
+        state.write_fields(self, names=("xi", "ide_q_model", "ide_perturbations"))
+
+    def __getstate__(self):
+        return dict(
+            super().__getstate__(), xi=self.xi, ide_q_model=self.ide_q_model, ide_perturbations=self.ide_perturbations
+        )
+
+
+# These fields follow Fortran spline storage omitted from the ctypes parent layout.
+_ideq_get_xi = lib_import("DarkEnergyIDEQ", "", "GetXi")
+_ideq_set_xi = lib_import("DarkEnergyIDEQ", "", "SetXi")
+_ideq_get_q_model = lib_import("DarkEnergyIDEQ", "", "GetQModel")
+_ideq_set_q_model = lib_import("DarkEnergyIDEQ", "", "SetQModel")
+_ideq_get_perturbations = lib_import("DarkEnergyIDEQ", "", "GetPerturbations")
+_ideq_set_perturbations = lib_import("DarkEnergyIDEQ", "", "SetPerturbations")
+for _func, _arg in (
+    (_ideq_get_xi, c_double),
+    (_ideq_set_xi, c_double),
+    (_ideq_get_q_model, c_int),
+    (_ideq_set_q_model, c_int),
+    (_ideq_get_perturbations, c_int),
+    (_ideq_set_perturbations, c_int),
+):
+    _func.argtypes = [POINTER(IDEQ), POINTER(_arg)]
+    _func.restype = None
 
 
 @fortran_class
@@ -328,6 +455,102 @@ class IDEExponential(DarkEnergyModel):
 
     def __getstate__(self):
         raise TypeError("Cannot save IDE model with an initialized background history")
+
+
+@fortran_class
+class IDEQCD(IDEExponential):
+    r"""KLT dark axion with field-dependent dark baryon mass (arXiv:2607.16191).
+
+    V0_over_rho100 is Lambda^4 / rho_crit,100. omc_early includes the mass
+    factor at the initial field angle. H0 and today's omch2 are derived.
+    The scalar evolves with its own adiabatic perturbations.
+    """
+
+    _fortran_class_module_ = "DarkEnergyIDEQCD"
+    _fortran_class_name_ = "TIDEQCD"
+
+    def _inputs(self):
+        values = np.empty(4)
+        _qcd_get_inputs(byref(self), values)
+        return values
+
+    @property
+    def f_over_mpl(self):
+        return float(self._inputs()[0])
+
+    @property
+    def theta_i(self):
+        return float(self._inputs()[1])
+
+    @property
+    def sigma_over_m(self):
+        return float(self._inputs()[2])
+
+    @property
+    def quark_mass_ratio(self):
+        return float(self._inputs()[3])
+
+    def set_params(
+        self,
+        *,
+        V0_over_rho100,
+        omc_early,
+        f_over_mpl,
+        theta_i,
+        sigma_over_m,
+        quark_mass_ratio=0.8,
+        a_init=1e-10,
+        integrate_tol=1e-10,
+        history_points=2049,
+    ):
+        values = np.array([f_over_mpl, theta_i, sigma_over_m, quark_mass_ratio], dtype=np.float64)
+        if not np.all(np.isfinite(values)) or f_over_mpl <= 0 or sigma_over_m < 0:
+            raise CAMBValueError("IDEQCD requires finite inputs, f_over_mpl > 0, and sigma_over_m >= 0")
+        if quark_mass_ratio <= 0 or quark_mass_ratio == 1:
+            raise CAMBValueError(
+                "IDEQCD requires positive unequal dark quark masses (the equal-mass potential has a cusp)"
+            )
+        super().set_params(
+            V0_over_rho100=V0_over_rho100,
+            omc_early=omc_early,
+            beta=0,
+            lam=0,
+            a_init=a_init,
+            integrate_tol=integrate_tol,
+            history_points=history_points,
+        )
+        _qcd_set_inputs(byref(self), values)
+        return self
+
+    def __getstate__(self):
+        names = (
+            "V0_over_rho100",
+            "omc_early",
+            "f_over_mpl",
+            "theta_i",
+            "sigma_over_m",
+            "quark_mass_ratio",
+            "a_init",
+            "integrate_tol",
+            "history_points",
+        )
+        return {key: getattr(self, key) for key in names}
+
+    def __setstate__(self, state):
+        self.set_params(**state)
+
+    def write_ini(self, state):
+        state.set("dark_energy_model", "IDEQCD")
+        state.delete_keys(("hubble", "omch2"))
+        for key, value in self.__getstate__().items():
+            state.set(key, value)
+
+
+_qcd_get_inputs = lib_import("DarkEnergyIDEQCD", "", "GetInputs")
+_qcd_set_inputs = lib_import("DarkEnergyIDEQCD", "", "SetInputs")
+for _func in (_qcd_get_inputs, _qcd_set_inputs):
+    _func.argtypes = [POINTER(IDEQCD), numpy_1d]
+    _func.restype = None
 
 
 # short names for models that support w/wa
