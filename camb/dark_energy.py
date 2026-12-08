@@ -457,5 +457,101 @@ class IDEExponential(DarkEnergyModel):
         raise TypeError("Cannot save IDE model with an initialized background history")
 
 
+@fortran_class
+class IDEQCD(IDEExponential):
+    r"""KLT dark axion with field-dependent dark baryon mass (arXiv:2607.16191).
+
+    V0_over_rho100 is Lambda^4 / rho_crit,100. omc_early includes the mass
+    factor at the initial field angle. H0 and today's omch2 are derived.
+    The scalar evolves with its own adiabatic perturbations.
+    """
+
+    _fortran_class_module_ = "DarkEnergyIDEQCD"
+    _fortran_class_name_ = "TIDEQCD"
+
+    def _inputs(self):
+        values = np.empty(4)
+        _qcd_get_inputs(byref(self), values)
+        return values
+
+    @property
+    def f_over_mpl(self):
+        return float(self._inputs()[0])
+
+    @property
+    def theta_i(self):
+        return float(self._inputs()[1])
+
+    @property
+    def sigma_over_m(self):
+        return float(self._inputs()[2])
+
+    @property
+    def quark_mass_ratio(self):
+        return float(self._inputs()[3])
+
+    def set_params(
+        self,
+        *,
+        V0_over_rho100,
+        omc_early,
+        f_over_mpl,
+        theta_i,
+        sigma_over_m,
+        quark_mass_ratio=0.8,
+        a_init=1e-10,
+        integrate_tol=1e-10,
+        history_points=2049,
+    ):
+        values = np.array([f_over_mpl, theta_i, sigma_over_m, quark_mass_ratio], dtype=np.float64)
+        if not np.all(np.isfinite(values)) or f_over_mpl <= 0 or sigma_over_m < 0:
+            raise CAMBValueError("IDEQCD requires finite inputs, f_over_mpl > 0, and sigma_over_m >= 0")
+        if quark_mass_ratio <= 0 or quark_mass_ratio == 1:
+            raise CAMBValueError(
+                "IDEQCD requires positive unequal dark quark masses (the equal-mass potential has a cusp)"
+            )
+        super().set_params(
+            V0_over_rho100=V0_over_rho100,
+            omc_early=omc_early,
+            beta=0,
+            lam=0,
+            a_init=a_init,
+            integrate_tol=integrate_tol,
+            history_points=history_points,
+        )
+        _qcd_set_inputs(byref(self), values)
+        return self
+
+    def __getstate__(self):
+        names = (
+            "V0_over_rho100",
+            "omc_early",
+            "f_over_mpl",
+            "theta_i",
+            "sigma_over_m",
+            "quark_mass_ratio",
+            "a_init",
+            "integrate_tol",
+            "history_points",
+        )
+        return {key: getattr(self, key) for key in names}
+
+    def __setstate__(self, state):
+        self.set_params(**state)
+
+    def write_ini(self, state):
+        state.set("dark_energy_model", "IDEQCD")
+        state.delete_keys(("hubble", "omch2"))
+        for key, value in self.__getstate__().items():
+            state.set(key, value)
+
+
+_qcd_get_inputs = lib_import("DarkEnergyIDEQCD", "", "GetInputs")
+_qcd_set_inputs = lib_import("DarkEnergyIDEQCD", "", "SetInputs")
+for _func in (_qcd_get_inputs, _qcd_set_inputs):
+    _func.argtypes = [POINTER(IDEQCD), numpy_1d]
+    _func.restype = None
+
+
 # short names for models that support w/wa
 F2003Class._class_names.update({"fluid": DarkEnergyFluid, "ppf": DarkEnergyPPF})

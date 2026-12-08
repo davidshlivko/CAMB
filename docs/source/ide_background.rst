@@ -1,6 +1,20 @@
 Interacting dark energy
 =======================
 
+Choose the model with ``dark_energy_model`` in Python, Cobaya, or a native CAMB INI.
+The microphysical models take the early comoving CDM density ``omc_early``
+and potential amplitude ``V0_over_rho100`` as inputs and derive today's
+``omch2`` and ``H0``. Each evolves its own scalar and CDM perturbations.
+
+* :class:`~camb.dark_energy.IDEExponential` uses an exponential potential
+  and an exponential field dependence for the CDM mass.
+* :class:`~camb.dark_energy.IDEQCD` uses the KLT dark axion potential and
+  field-dependent dark baryon mass. Its model inputs are ``f_over_mpl``,
+  ``theta_i``, ``sigma_over_m``, and ``quark_mass_ratio``.
+* :class:`~camb.dark_energy.IDEQ` takes today's ``omch2`` and ``H0``.
+  Select the transfer law with ``ide_q_model`` and the DE perturbation
+  treatment with ``ide_perturbations``, as described below.
+
 Phenomenological transfer with IDEQ
 -----------------------------------
 

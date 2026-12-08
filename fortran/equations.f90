@@ -2377,7 +2377,7 @@
     real(dl) a, a2, z, clxc, clxb, vb, vc, clxg, qg, pig, clxr, qr, pir
     real(dl) :: nu_stresses(3), delta_pT, pTprime, ide_cdm_source, ide_weyl_correction
     real(dl) :: tight_pi_coeff
-    real(dl) coupling_beta, scalar_phi, scalar_phidot
+    real(dl) coupling_beta, dbeta_dphi, scalar_phi, scalar_phidot
     real(dl) E2, dopacity
     integer l, i, ind, ind2, off_ix, ix
     real(dl) dgs, sigmadot, dz
@@ -2576,13 +2576,14 @@
     ! CDM equation of motion
     clxcdot = -k*z
     if (EV%is_ide) then
-        coupling_beta = State%CP%DarkEnergy%CouplingBeta()
         call State%CP%DarkEnergy%ScalarBackgroundAtA(a, scalar_phi, scalar_phidot, adotoa)
-        clxcdot = clxcdot - k*vc - coupling_beta*ay(EV%w_ix + 1)
+        coupling_beta = State%CP%DarkEnergy%CouplingBeta(scalar_phi, dbeta_dphi)
+        ! delta_c includes delta ln(m); beta = -d ln(m)/d(phi/Mpl).
+        clxcdot = clxcdot - k*vc - coupling_beta*ay(EV%w_ix + 1) - dbeta_dphi*scalar_phidot*ay(EV%w_ix)
         ayprime(ix_vc) = -(adotoa - coupling_beta*scalar_phidot)*vc &
             - coupling_beta*k*ay(EV%w_ix)
         ayprime(EV%w_ix + 1) = ayprime(EV%w_ix + 1) &
-            + State%CP%DarkEnergy%CoupledFieldSource(a, grhoc_t, clxc)
+            + grhoc_t*(coupling_beta*clxc + dbeta_dphi*ay(EV%w_ix))
     else if (associated(EV%ideq)) then
         clxcdot = clxcdot + ide_cdm_source
     end if

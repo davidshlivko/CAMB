@@ -331,9 +331,11 @@ class CAMBdata(F2003Class):
         self._check_params(params)
         if isinstance(params.DarkEnergy, IDEExponential):
             if do_reion:
-                raise CAMBError("IDEExponential no-thermo background cannot initialize reionization")
+                raise CAMBError(
+                    f"{type(params.DarkEnergy).__name__} no-thermo background cannot initialize reionization"
+                )
             if params.NonLinear != model.NonLinear_none:
-                raise CAMBError("IDEExponential nonlinear calculations are not implemented")
+                raise CAMBError(f"{type(params.DarkEnergy).__name__} nonlinear calculations are not implemented")
         self.f_SetParams(byref(params), None, byref(c_int(1 if do_reion else 0)), None, byref(c_int(1)))
         config.check_global_error("calc_background_no_thermo")
 
@@ -634,7 +636,7 @@ class CAMBdata(F2003Class):
             if any(var.endswith("_ide") for var in named_vars) and not isinstance(
                 self.Params.DarkEnergy, IDEExponential
             ):
-                raise CAMBError("IDE mode evolution variables require IDEExponential")
+                raise CAMBError("IDE mode evolution variables require IDEExponential or IDEQCD")
 
             num_standard_names = len(model.evolve_names)
 
@@ -651,7 +653,7 @@ class CAMBdata(F2003Class):
                         "Variables must be variable names, or a sympy expression (using camb.symbolic variables)"
                     )
             if custom_vars and isinstance(self.Params.DarkEnergy, IDEExponential):
-                raise CAMBError("IDEExponential symbolic frame sources have not been validated for moving CDM")
+                raise CAMBError("Scalar IDE symbolic frame sources have not been validated for moving CDM")
 
             if np.isscalar(q):
                 k = np.array([q], dtype=np.float64)
@@ -774,7 +776,7 @@ class CAMBdata(F2003Class):
             return outputs[:, np.array(indices)]
 
     def get_ide_history(self, a):
-        r"""Return the IDE scalar field and CDM density at requested scale factors.
+        r"""Return the scalar in reduced Planck units and physical CDM density for IDEExponential or IDEQCD.
 
         ``rho_c_over_rho100`` is the physical CDM density in units of
         :math:`\rho_{\mathrm{crit},100}`, not CAMB's :math:`8\pi G a^4\rho_c`.
@@ -783,7 +785,7 @@ class CAMBdata(F2003Class):
         and ``rho_c_over_rho100``.
         """
         if not isinstance(self.Params.DarkEnergy, IDEExponential):
-            raise CAMBError("get_ide_history requires an initialized IDEExponential background")
+            raise CAMBError("get_ide_history requires an initialized IDEExponential or IDEQCD background")
         scales = np.atleast_1d(np.asarray(a, dtype=np.float64))
         if scales.ndim != 1 or not np.all(np.isfinite(scales)) or np.any((scales <= 0) | (scales > 1)):
             raise CAMBValueError("IDE history scale factors must be finite and in 0 < a <= 1")
@@ -1072,7 +1074,7 @@ class CAMBdata(F2003Class):
         :return: array of f*sigma_8 values, in order of increasing time (decreasing redshift)
         """
         if isinstance(self.Params.DarkEnergy, IDEExponential):
-            raise CAMBError("IDEExponential fsigma8 is not validated")
+            raise CAMBError(f"{type(self.Params.DarkEnergy).__name__} fsigma8 is not validated")
         assert self.Params.WantTransfer
         fsigma8 = np.empty(self.Params.Transfer.PK_num_redshifts, dtype=np.float64)
         CAMBdata_GetSigma8(byref(self), fsigma8, byref(c_int(1)))

@@ -23,7 +23,7 @@ from .baseconfig import (
     numpy_1d,
     numpy_1d_int,
 )
-from .dark_energy import IDEQ, DarkEnergyEqnOfState, DarkEnergyModel, IDEExponential
+from .dark_energy import IDEQ, IDEQCD, DarkEnergyEqnOfState, DarkEnergyModel, IDEExponential
 from .initialpower import InitialPower, SplinedInitialPower
 from .nonlinear import NonLinearModel
 from .recombination import RecombinationModel
@@ -738,7 +738,8 @@ class CAMBparams(F2003Class):
          changed for each H0 because it depends explicitly on H0
         """
         if isinstance(self.DarkEnergy, IDEExponential):
-            raise CAMBError("Use set_ide_cosmology to set IDE physical densities; H0 and omch2 are derived")
+            setter = "set_ideqcd_cosmology" if isinstance(self.DarkEnergy, IDEQCD) else "set_ide_cosmology"
+            raise CAMBError(f"Use {setter} to set IDE physical densities; H0 and omch2 are derived")
 
         self._set_physical_cosmology(
             ombh2=ombh2,
@@ -881,6 +882,104 @@ class CAMBparams(F2003Class):
         Adiabatic scalar CMB calculations with linear lensing are supported. The
         ``mnu`` and neutrino options have the same meaning as in :meth:`set_cosmology`.
         """
+        dark_energy = IDEExponential().set_params(
+            V0_over_rho100=V0_over_rho100,
+            omc_early=omc_early,
+            beta=beta,
+            lam=lam,
+            a_init=a_init,
+            integrate_tol=integrate_tol,
+            history_points=history_points,
+        )
+        return self._set_scalar_cosmology(
+            dark_energy,
+            ombh2,
+            neutrino_hierarchy,
+            num_massive_neutrinos,
+            mnu,
+            omnuh2_active,
+            nnu,
+            YHe,
+            meffsterile,
+            standard_neutrino_neff,
+            TCMB,
+            tau,
+            zrei,
+            bbn_predictor,
+        )
+
+    def set_ideqcd_cosmology(
+        self,
+        *,
+        V0_over_rho100,
+        omc_early,
+        f_over_mpl,
+        theta_i,
+        sigma_over_m,
+        quark_mass_ratio=0.8,
+        ombh2=0.022,
+        a_init=1e-10,
+        integrate_tol=1e-10,
+        history_points=2049,
+        neutrino_hierarchy="degenerate",
+        num_massive_neutrinos=1,
+        mnu=0.06,
+        omnuh2_active=None,
+        nnu=constants.default_nnu,
+        YHe=None,
+        meffsterile=0.0,
+        standard_neutrino_neff=constants.default_nnu,
+        TCMB=constants.COBE_CMBTemp,
+        tau=None,
+        zrei=None,
+        bbn_predictor=None,
+    ):
+        """Set the KLT dark QCD axion, using its vacuum energy scale and initial physical CDM density."""
+        dark_energy = IDEQCD().set_params(
+            V0_over_rho100=V0_over_rho100,
+            omc_early=omc_early,
+            f_over_mpl=f_over_mpl,
+            theta_i=theta_i,
+            sigma_over_m=sigma_over_m,
+            quark_mass_ratio=quark_mass_ratio,
+            a_init=a_init,
+            integrate_tol=integrate_tol,
+            history_points=history_points,
+        )
+        return self._set_scalar_cosmology(
+            dark_energy,
+            ombh2,
+            neutrino_hierarchy,
+            num_massive_neutrinos,
+            mnu,
+            omnuh2_active,
+            nnu,
+            YHe,
+            meffsterile,
+            standard_neutrino_neff,
+            TCMB,
+            tau,
+            zrei,
+            bbn_predictor,
+        )
+
+    def _set_scalar_cosmology(
+        self,
+        dark_energy,
+        ombh2,
+        neutrino_hierarchy,
+        num_massive_neutrinos,
+        mnu,
+        omnuh2_active,
+        nnu,
+        YHe,
+        meffsterile,
+        standard_neutrino_neff,
+        TCMB,
+        tau,
+        zrei,
+        bbn_predictor,
+    ):
         # Cobaya reuses a base CAMBparams object when varying physical IDE inputs.
         # Keep Cobaya's requested outputs when it updates a base IDE model.
         was_ide = isinstance(self.DarkEnergy, IDEExponential)
@@ -903,15 +1002,7 @@ class CAMBparams(F2003Class):
             bbn_predictor=bbn_predictor,
         )
         self.H0 = np.nan
-        self.DarkEnergy = IDEExponential().set_params(
-            V0_over_rho100=V0_over_rho100,
-            omc_early=omc_early,
-            beta=beta,
-            lam=lam,
-            a_init=a_init,
-            integrate_tol=integrate_tol,
-            history_points=history_points,
-        )
+        self.DarkEnergy = dark_energy
         self.WantCls = keep_cls
         self.WantTransfer = keep_transfer
         self.DoLateRadTruncation = False

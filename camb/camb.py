@@ -9,7 +9,7 @@ from . import constants, model, recombination
 from ._config import config
 from .baseconfig import CAMBError as CAMBError
 from .baseconfig import CAMBUnknownArgumentError, CAMBValueError, camblib, filepath_to_fortran, np
-from .dark_energy import IDEQ, IDEExponential
+from .dark_energy import IDEQ, IDEQCD, IDEExponential
 from .model import CAMBparams
 from .results import CAMBdata
 from .results import ClTransferData as ClTransferData
@@ -193,9 +193,13 @@ def set_params(cp=None, verbose=False, **params):
         cp = model.CAMBparams()
     else:
         assert isinstance(cp, model.CAMBparams), "cp should be an instance of CAMBparams"
-        if isinstance(cp.DarkEnergy, IDEQ) and params.get("dark_energy_model") in ("IDEQ", IDEQ):
-            # Re-selecting the same model should preserve its configured Q law, closure and sound speed.
+        if isinstance(cp.DarkEnergy, (IDEQ, IDEQCD)) and params.get("dark_energy_model") in (
+            type(cp.DarkEnergy).__name__,
+            type(cp.DarkEnergy),
+        ):
+            # Retain the configured model inputs when updating an existing parameter object.
             del params["dark_energy_model"]
+            existing_ide = isinstance(cp.DarkEnergy, IDEQCD)
 
     used_params = set()
 
@@ -214,17 +218,22 @@ def set_params(cp=None, verbose=False, **params):
     ide = isinstance(cp.DarkEnergy, IDEExponential)
     if ide:
         if "ide_perturbations" in params:
-            raise CAMBValueError("ide_perturbations applies only to IDEQ. IDEExponential evolves the scalar field")
+            raise CAMBValueError(
+                f"ide_perturbations applies only to IDEQ. {type(cp.DarkEnergy).__name__} evolves the scalar field"
+            )
         forbidden = {"H0", "omch2", "cosmomc_theta", "thetastar", "h"} & params.keys()
         if forbidden:
-            raise CAMBError(f"IDEExponential derives {', '.join(sorted(forbidden))}; use V0_over_rho100 and omc_early")
+            raise CAMBError(
+                f"{type(cp.DarkEnergy).__name__} derives {', '.join(sorted(forbidden))}; use V0_over_rho100 and omc_early"
+            )
     do_set(cp.Recomb.set_params)
     if not ide:
         do_set(cp.DarkEnergy.set_params)
     do_set(cp.Reion.set_extra_params)
     if ide:
         ide_model_keys = set(_get_setter_spec(cp.DarkEnergy.set_params))
-        ide_cosmology_keys = set(_get_setter_spec(cp.set_ide_cosmology))
+        setter = cp.set_ideqcd_cosmology if isinstance(cp.DarkEnergy, IDEQCD) else cp.set_ide_cosmology
+        ide_cosmology_keys = set(_get_setter_spec(setter))
         cosmology_updates = set(params) & (ide_cosmology_keys - ide_model_keys)
         if {"tau", "zrei"} <= cosmology_updates:
             raise CAMBError("Cannot set both tau and zrei")
@@ -245,7 +254,10 @@ def set_params(cp=None, verbose=False, **params):
                 cp.Reion.set_zrei(params["zrei"])
             used_params.update(cosmology_updates)
         else:
-            do_set(cp.set_ide_cosmology)
+            if existing_ide:
+                for key in ide_model_keys:
+                    params.setdefault(key, getattr(cp.DarkEnergy, key))
+            do_set(setter)
         do_set(cp.set_matter_power)
     else:
         do_set(cp.set_cosmology)
@@ -307,7 +319,7 @@ def get_valid_numerical_params(transfer_only=False, **class_names):
 
     ide = isinstance(cp.DarkEnergy, IDEExponential)
     if ide:
-        extract_params(cp.set_ide_cosmology)
+        extract_params(cp.set_ideqcd_cosmology if isinstance(cp.DarkEnergy, IDEQCD) else cp.set_ide_cosmology)
     else:
         extract_params(cp.DarkEnergy.set_params)
     extract_params(cp.Reion.set_extra_params)

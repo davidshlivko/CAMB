@@ -743,7 +743,7 @@
         delta = (grhoc_weight*y(ix_clxc) + Data%grhob*y(ix_clxb))/(Data%grhob + grhoc_weight)
         if (EV%is_ide) then
             call Data%CP%DarkEnergy%ScalarBackgroundAtA(a, phi_background, phidot_background, adotoa)
-            ddelta = ddelta - Data%CP%DarkEnergy%CouplingBeta()*phidot_background &
+            ddelta = ddelta - Data%CP%DarkEnergy%CouplingBeta(phi_background)*phidot_background &
                 *grhoc_weight/(Data%grhob + grhoc_weight)*(y(ix_clxc) - delta)
         else if (associated(EV%ideq)) then
             call EV%ideq%BackgroundDensityAndPressure(Data%grhov, a, grhov_t)

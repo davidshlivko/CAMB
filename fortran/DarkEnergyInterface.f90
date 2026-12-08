@@ -159,10 +159,13 @@
 
     end function InitialScaleFactor
 
-    real(dl) function CouplingBeta(this)
+    real(dl) function CouplingBeta(this, phi, dbeta_dphi)
     class(TDarkEnergyModel), intent(in) :: this
 
+    real(dl), intent(in) :: phi
+    real(dl), intent(out), optional :: dbeta_dphi
     CouplingBeta = 0._dl
+    if (present(dbeta_dphi)) dbeta_dphi = 0._dl
 
     end function CouplingBeta
 
